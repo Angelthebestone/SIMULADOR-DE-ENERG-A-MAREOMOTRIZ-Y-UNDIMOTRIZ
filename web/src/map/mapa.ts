@@ -92,9 +92,16 @@ function coleccionSitios(sitios: SitioMapa[]) {
   };
 }
 
+/** Fuente GeoJSON del mapa, o nada si el mapa ya se desmontó: tras
+ *  `map.remove()` maplibre se queda sin estilo y `getSource` lanza. Pasaba al
+ *  llegar las celdas del campo después de salir de la vista Lugar. */
+function fuenteGeoJson(map: maplibregl.Map, id: string): maplibregl.GeoJSONSource | undefined {
+  if (!map.style) return undefined;
+  return map.getSource(id) as maplibregl.GeoJSONSource | undefined;
+}
+
 export function actualizarSitios(map: maplibregl.Map, sitios: SitioMapa[]): void {
-  const fuente = map.getSource("sitios") as maplibregl.GeoJSONSource | undefined;
-  fuente?.setData(coleccionSitios(sitios) as never);
+  fuenteGeoJson(map, "sitios")?.setData(coleccionSitios(sitios) as never);
 }
 
 /** Tecnología activa del flujo: una sola capa de potencial a la vez, nunca
@@ -311,10 +318,7 @@ export function crearMapa(container: string | HTMLElement, sitios: SitioMapa[] =
       data: { type: "FeatureCollection", features: [] },
       attribution: "Open-Meteo Marine (ERA5-Ocean, MFWAM, Mercator SMOC)",
     });
-    coleccionCeldas().then((d) => {
-      const s = map.getSource("celdas_campo") as maplibregl.GeoJSONSource | undefined;
-      s?.setData(d as never);
-    });
+    coleccionCeldas().then((d) => fuenteGeoJson(map, "celdas_campo")?.setData(d as never));
 
     const celdas = (id: string, campo: string, paradas: number[]) =>
       map.addLayer({
