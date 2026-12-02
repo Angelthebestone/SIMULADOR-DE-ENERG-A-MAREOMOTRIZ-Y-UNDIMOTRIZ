@@ -38,7 +38,7 @@
         </div>
         <span class="semaforo" :class="'semaforo--' + (plantaActual.estado_operativo === 'operativo' ? 'verificado' : 'pendiente')">
           <span class="semaforo__simbolo" :class="'semaforo__simbolo--' + (plantaActual.estado_operativo === 'operativo' ? 'verificado' : 'pendiente')" aria-hidden="true"></span>
-          <span>{{ plantaActual.estado_operativo === "operativo" ? "operativo ●" : "desmantelado ○" }}</span>
+          <span>{{ plantaActual.estado_operativo === "operativo" ? "operativo" : "desmantelado" }}</span>
         </span>
       </div>
 
@@ -63,7 +63,7 @@
       <p v-if="plantaActual.catalogo" class="ficha-enlace">Ficha del catálogo: {{ plantaActual.catalogo }}</p>
       <p v-if="plantaActual.fracaso" class="ficha-enlace">Caso de cierre: {{ plantaActual.fracaso }}</p>
 
-      <button class="btn-simular" @click="cerrarPlanta">
+      <button type="button" class="btn-simular btn-simular--secundario" @click="cerrarPlanta">
         <span>Volver al emplazamiento</span>
         <Icono icono="eslabon" tamano="sm" />
       </button>
@@ -97,7 +97,7 @@
         Sin dato de {{ metricasSitio[0].rotulo.toLowerCase() }} en este punto: prueba más cerca de la costa o
         escribe tus propios valores.
       </p>
-      <button class="btn-simular" :disabled="sinDatoPrincipal" @click="confirmarSeleccionYSimular">
+      <button type="button" class="btn-simular" :disabled="sinDatoPrincipal" @click="confirmarSeleccionYSimular">
         <span>Simular este emplazamiento</span>
         <Icono icono="eslabon" tamano="sm" />
       </button>
@@ -108,6 +108,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, computed, watch } from "vue";
 import maplibregl from "maplibre-gl";
+import "maplibre-gl/dist/maplibre-gl.css";
 import { crearMapa, flyToSitio, actualizarSitios, fijarTecnologiaActiva, MENSAJE_DIQUE_LEJOS, type SitioMapa } from "../map/mapa";
 import { consultarOleaje, consultarMarea, consultarRangoMareal, consultarCorriente, consultarRecursoGlobal } from "../datos/marino";
 import { cargarPlantas, type PlantaMundial, type TecnologiaActiva, type TecnologiaPlanta } from "../map/plantas";
@@ -122,6 +123,9 @@ const props = defineProps<{
   /** Caja flotante mínima (mapa de la simulación). Oculta la ficha. */
   compacto?: boolean;
   centro?: [number, number] | null;
+  /** Punto libre elegido en otra carta: se añade a esta para que la ficha y la
+   *  marca no caigan en otro emplazamiento. */
+  sitioExtra?: SitioMapa | null;
 }>();
 
 const emit = defineEmits<{
@@ -145,13 +149,14 @@ function tecnologiaDeDispositivo(d?: string): TecnologiaActiva {
 
 const tecnologiaActiva = ref<TecnologiaActiva>(tecnologiaDeDispositivo(props.dispositivo));
 
-/** Leyenda viva: unidades + escala de color + fuente de la capa visible. */
+/** Leyenda viva: unidades + escala de color + fuente de la capa visible. Los
+ *  topes son las paradas de color de cada capa en mapa.ts. */
 const leyenda = computed(() => {
   if (tecnologiaActiva.value === "dique")
-    return { titulo: "Rango de marea", topes: ["0,4", "1", "2", "3,5+ m"], fuente: "Mercator SMOC vía Open-Meteo" };
+    return { titulo: "Rango de marea", topes: ["0,4", "1", "2", "3,5+ m"], fuente: "Open-Meteo Marine (Mercator SMOC), estimado entre celdas" };
   if (tecnologiaActiva.value === "turbina")
-    return { titulo: "Corriente de pico", topes: ["0", "1", "2", "3+ m/s"], fuente: "Mercator SMOC vía Open-Meteo" };
-  return { titulo: "Frente de ola", topes: ["0", "20", "45", "80+ kW/m"], fuente: "Open-Meteo Marine (ERA5-Ocean / MFWAM)" };
+    return { titulo: "Corriente de pico", topes: ["0", "0,5", "1", "2+ m/s"], fuente: "Open-Meteo Marine (Mercator SMOC), estimado entre celdas" };
+  return { titulo: "Potencia del oleaje", topes: ["0", "20", "45", "80+ kW/m"], fuente: "Open-Meteo Marine (ERA5-Ocean / MFWAM), estimado entre celdas" };
 });
 
 function sincronizarTecnologia(t: TecnologiaActiva) {
@@ -220,6 +225,10 @@ const sitios = ref<SitioMapa[]>(([
   // Solo un sitio con medición revisada por pares conserva su media anual publicada.
   publicado: s.estado === "verificado" ? s.valor : null,
 })));
+
+if (props.sitioExtra && !sitios.value.some((s) => s.id === props.sitioExtra?.id)) {
+  sitios.value = [props.sitioExtra, ...sitios.value];
+}
 
 const sitioActual = computed(() => sitios.value.find((s) => s.id === sitioActivoLocal.value) ?? sitios.value[0]);
 
@@ -465,7 +474,7 @@ function confirmarSeleccionYSimular() {
 
 /* Caja mínima de la simulación: sólo la carta y la leyenda. */
 .mapa-seccion.compacto .escala {
-  inline-size: 9rem;
+  inline-size: 11rem;
   inset-block-end: 4px;
   inset-inline-start: 4px;
   padding: 4px 8px;
@@ -532,8 +541,8 @@ function confirmarSeleccionYSimular() {
 
 .ficha-metricas {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: var(--s-2) var(--s-2);
+  grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr));
+  gap: var(--s-2) var(--s-4);
   margin: var(--s-3) 0 0;
 }
 
@@ -592,9 +601,43 @@ function confirmarSeleccionYSimular() {
   cursor: not-allowed;
 }
 
-.btn-simular:hover {
+.btn-simular:not(:disabled):hover {
   background: var(--rol-mar-medio);
   border-color: var(--rol-mar-medio);
+}
+
+.btn-simular--secundario {
+  border-color: var(--borde);
+  background: var(--panel);
+  color: var(--tinta);
+}
+
+.btn-simular--secundario:not(:disabled):hover {
+  border-color: var(--tenue);
+  background: var(--superficie);
+}
+
+/* Escritorio ancho: la ficha se lee en una franja —nombre, cifras y acción—
+   en vez de estirar tres columnas y un botón a todo el ancho del mapa. */
+@media (width > 64rem) {
+  .ficha-sitio {
+    display: grid;
+    grid-template-columns: minmax(14rem, 1fr) minmax(0, 2fr) minmax(14rem, auto);
+    grid-template-areas:
+      "cabecera metricas accion"
+      "fuente   fuente   accion";
+    align-items: center;
+    column-gap: var(--s-6);
+  }
+
+  .ficha-cabecera { grid-area: cabecera; }
+  .ficha-metricas { grid-area: metricas; margin: 0; }
+  .ficha-sitio > .btn-simular { grid-area: accion; margin: 0; }
+
+  .ficha-sitio > .ficha-fuente,
+  .ficha-sitio > .ficha-enlace {
+    grid-column: 1 / 3;
+  }
 }
 
 @media (width <= 64rem) {

@@ -10,10 +10,7 @@
   },
   "dependencies": {
     "@vitejs/plugin-vue": "=5.1.4",
-    "echarts": "=5.5.1",
-    "katex": "=0.16.9",
     "maplibre-gl": "=4.7.1",
-    "plotly.js-dist-min": "=2.27.1",
     "pmtiles": "=3.2.0",
     "three": "=0.185.1",
     "vue": "=3.4.38"

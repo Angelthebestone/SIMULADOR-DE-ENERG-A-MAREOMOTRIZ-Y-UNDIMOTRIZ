@@ -20,8 +20,10 @@
             <span class="nombre">Tu simulación</span>
             <span class="cifra">{{ textoPotencia(propia.potenciaW) }}</span>
           </div>
-          <div class="barra" :aria-label="'Factor de planta ' + textoFp(propia.fp)">
-            <span class="barra-relleno" :style="{ inlineSize: anchoFp(propia.fp) }"></span>
+          <div class="medida">
+            <span class="barra" aria-hidden="true">
+              <span class="barra-relleno" :style="{ inlineSize: anchoFp(propia.fp) }"></span>
+            </span>
             <span class="barra-texto">FP {{ textoFp(propia.fp) }}</span>
           </div>
         </li>
@@ -38,8 +40,10 @@
             </span>
             <span v-else class="sin-dato">producción anual sin dato publicado</span>
           </div>
-          <div v-if="f.fp !== null" class="barra barra--real">
-            <span class="barra-relleno" :style="{ inlineSize: anchoFp(f.fp) }"></span>
+          <div v-if="f.fp !== null" class="medida">
+            <span class="barra barra--real" aria-hidden="true">
+              <span class="barra-relleno" :style="{ inlineSize: anchoFp(f.fp) }"></span>
+            </span>
             <span class="barra-texto">FP {{ textoFp(f.fp) }}</span>
           </div>
           <details v-if="f.causa" class="causa">
@@ -144,7 +148,7 @@ const propia = computed(() => ({ potenciaW: props.potenciaW, fp: props.factorPla
  *  simulada: cuántos dispositivos harían falta, o qué parte produce el tuyo. */
 const frase = computed(() => {
   const conDato = filas.value.filter((f) => f.gwh !== null && f.potenciaW > 0);
-  if (!conDato.length || !(props.aepMwh > 0)) return "";
+  if (!conDato.length || !(props.aepMwh > 0) || !(props.potenciaW > 0)) return "";
   const distancia = (f: { potenciaW: number }) => Math.abs(Math.log(f.potenciaW / props.potenciaW));
   const ref_ = conDato.reduce((a, b) => (distancia(b) < distancia(a) ? b : a));
   const cociente = ((ref_.gwh as number) * 1000) / props.aepMwh;
@@ -152,8 +156,14 @@ const frase = computed(() => {
     return `Tu simulación produce ${formatearNumero(1 / cociente, 1)} veces lo que produce ${ref_.nombre} en un año.`;
   }
   const n = Math.ceil(cociente);
-  const plural = { absorbedor_puntual: "boyas", turbina_corriente: "turbinas", embalse: "diques" }[props.dispositivo] ?? "dispositivos";
-  return `Para producir lo que produce ${ref_.nombre} en un año harían falta ${formatearNumero(n, 0)} ${plural} como el tuyo en este punto.`;
+  // Concordancia de género: «boyas como la tuya», «diques como el tuyo».
+  const grupo =
+    {
+      absorbedor_puntual: "boyas como la tuya",
+      turbina_corriente: "turbinas como la tuya",
+      embalse: "diques como el tuyo",
+    }[props.dispositivo] ?? "dispositivos como el tuyo";
+  return `Para producir lo que produce ${ref_.nombre} en un año harían falta ${formatearNumero(n, 0)} ${grupo} en este punto.`;
 });
 
 function textoFp(fp: number | null): string {
@@ -267,9 +277,18 @@ a.nombre:hover {
   font-style: italic;
 }
 
+/* Barra y cifra lado a lado: la cifra ya no se pinta encima del relleno
+   verde, donde la tinta oscura apenas se leía. */
+.medida {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 4.75rem;
+  align-items: center;
+  gap: var(--s-2);
+}
+
 .barra {
   position: relative;
-  block-size: 18px;
+  block-size: 8px;
   border-radius: 4px;
   background: var(--superficie);
   overflow: hidden;
@@ -279,6 +298,7 @@ a.nombre:hover {
   position: absolute;
   inset-block: 0;
   inset-inline-start: 0;
+  border-radius: 4px;
   background: var(--rol-captado);
   transition: inline-size var(--dur-media) var(--ease-salida);
 }
@@ -288,21 +308,23 @@ a.nombre:hover {
 }
 
 .barra-texto {
-  position: relative;
-  padding-inline: 6px;
   font-size: var(--text-meta);
   font-weight: 700;
-  line-height: 18px;
+  text-align: end;
+  white-space: nowrap;
   color: var(--tinta);
-  mix-blend-mode: normal;
 }
 
 .causa summary {
   padding-block: 0.6rem;
   font-size: var(--text-meta);
   font-weight: 600;
-  color: var(--aviso-borde);
+  color: var(--tinta);
   cursor: pointer;
+}
+
+.causa summary:hover {
+  text-decoration: underline;
 }
 
 .causa p {

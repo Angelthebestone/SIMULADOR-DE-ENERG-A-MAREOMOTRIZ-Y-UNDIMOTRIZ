@@ -200,6 +200,13 @@ export class MarRealista {
   private observador: ResizeObserver | null = null;
   private reducido = false;
   private calidadBaja = false;
+  // Resolución adaptativa: el mar es fondo decorativo. Se dibuja con un tope
+  // de píxeles y, si la GPU no llega a ~45 fps, se baja la escala por pasos
+  // (nunca se sube: evita oscilar). En una GPU integrada a 1920×1122 con MSAA
+  // la portada iba a ~4 fps.
+  private dprBase = 1;
+  private escala = 1;
+  private marcas: number[] = [];
 
   constructor(contenedor: HTMLElement) {
     this.contenedor = contenedor;
@@ -215,12 +222,16 @@ export class MarRealista {
     const alto = Math.max(2, contenedor.clientHeight || 720);
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: true,
+      // MSAA multiplicaba el coste por píxel de un shader ya caro; el oleaje
+      // en movimiento no deja ver dientes de sierra.
+      antialias: false,
       alpha: false,
       powerPreference: "high-performance",
     });
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    this.renderer.setPixelRatio(dpr);
+    // Tope de ~1,1 Mpx dibujados: por encima el fondo no gana nitidez visible.
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5, Math.sqrt(1.1e6 / (ancho * alto)));
+    this.dprBase = Math.max(0.5, dpr);
+    this.renderer.setPixelRatio(this.dprBase);
     this.renderer.setSize(ancho, alto);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.58;
@@ -282,7 +293,9 @@ export class MarRealista {
 
     // La silueta de las olas grandes necesita densidad; el sombreado ya no
     // depende de la malla (normales analíticas en el vertex shader).
-    const segmentos = this.calidadBaja || this.reducido ? 320 : 512;
+    // 256 segmentos (131 k triángulos) conservan la silueta de las olas
+    // grandes con un cuarto de vértices que 512.
+    const segmentos = this.calidadBaja || this.reducido ? 192 : 256;
     const geo = new THREE.PlaneGeometry(1400, 1400, segmentos, segmentos);
 
     const material = new THREE.ShaderMaterial({
@@ -351,6 +364,7 @@ export class MarRealista {
         this.rafId = null;
         return;
       }
+      this.vigilarRitmo(marca);
       // Reloj absoluto: el oleaje avanza aunque se acumulen saltos de dt.
       const t = (marca - this.inicioMs) / 1000;
       this.tSim = t * (this.reducido ? 0.7 : 1.45);
@@ -364,6 +378,25 @@ export class MarRealista {
     this.pausado = true;
     if (this.rafId != null) cancelAnimationFrame(this.rafId);
     this.rafId = null;
+    this.marcas.length = 0;
+  }
+
+  /** Cada segundo mira la mediana del intervalo entre fotogramas; por debajo
+   *  de ~45 fps reduce la escala en proporción (los píxeles van con su
+   *  cuadrado), hasta un mínimo de 0,35. Una GPU lenta llega a su escala en
+   *  uno o dos segundos en lugar de arrastrar la portada a pocos fps. */
+  private vigilarRitmo(marca: number) {
+    this.marcas.push(marca);
+    if (marca - this.marcas[0] < 1000 || this.marcas.length < 6) return;
+    const d: number[] = [];
+    for (let i = 1; i < this.marcas.length; i++) d.push(this.marcas[i] - this.marcas[i - 1]);
+    this.marcas.length = 0;
+    d.sort((a, b) => a - b);
+    const fps = 1000 / Math.max(1, d[Math.floor(d.length / 2)]);
+    if (fps >= 45 || this.escala <= 0.35) return;
+    this.escala = Math.max(0.35, this.escala * Math.min(0.85, Math.sqrt(fps / 55)));
+    this.renderer.setPixelRatio(this.dprBase * this.escala);
+    this.renderer.setSize(Math.max(2, this.contenedor.clientWidth), Math.max(2, this.contenedor.clientHeight));
   }
 
   detener() {

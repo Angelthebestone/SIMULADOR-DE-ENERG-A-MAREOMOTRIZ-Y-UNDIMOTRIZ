@@ -16,9 +16,9 @@ _RAIZ = pathlib.Path(__file__).resolve().parent.parent
 _TESIS_PY = _RAIZ / "app" / "tesis.py"
 _MAIN_TS = _RAIZ / "web" / "src" / "main.ts"
 _VER_VUE = _RAIZ / "web" / "src" / "views" / "Ver.vue"
-_CALCULAR_VUE = _RAIZ / "web" / "src" / "views" / "Calcular.vue"
-_DISENAR_VUE = _RAIZ / "web" / "src" / "views" / "Disenar.vue"
-_COMPARAR_VUE = _RAIZ / "web" / "src" / "views" / "Comparar.vue"
+# Calcular, Diseñar y Comparar se retiraron (nunca se montaban). El umbral de
+# 40 kW/m se lee hoy en el panel de resultados de la simulación undimotriz.
+_RESULTADOS_VUE = _RAIZ / "web" / "src" / "components" / "Resultados.vue"
 
 
 def _leer(p: pathlib.Path) -> str:
@@ -69,41 +69,6 @@ def test_8_9_visible_en_ver() -> None:
     )
 
 
-def test_8_9_visible_en_calcular() -> None:
-    """En Calcular la cifra llega del calculo, no de un ejemplo escrito a mano.
-
-    El bloque de demostracion con 8,9 incrustado desaparecio: era andamio de
-    prueba. La tarjeta muestra la sustitucion que compone `app/formulas.py`, y
-    el contraste de la tesis sigue accesible desde la barra de indicadores de
-    la carcasa, visible tambien en este nivel.
-    """
-    src = _leer(_CALCULAR_VUE)
-    assert "f.sustitucion" in src, (
-        "Calcular.vue no muestra los valores sustituidos del calculo"
-    )
-    assert "demo" not in src.lower(), (
-        "Calcular.vue conserva andamio de demostracion"
-    )
-    assert "8,9" in _leer(_MAIN_TS), (
-        "la carcasa, visible desde Calcular, no conserva la cifra de la tesis"
-    )
-
-
-def test_8_9_visible_en_disenar() -> None:
-    """`Disenar.vue` referencia 8,9 kW/m."""
-    src = _leer(_DISENAR_VUE)
-    assert "8.9" in src or "8,9" in src, (
-        "Disenar.vue no menciona la cifra 8,9"
-    )
-
-
-def test_8_9_visible_en_comparar() -> None:
-    """`Comparar.vue` muestra la tabla de discrepancia con 8,9."""
-    src = _leer(_COMPARAR_VUE)
-    assert "8,9" in src, "Comparar.vue no muestra 8,9 kW/m en la discrepancia"
-    assert "1,96" in src, "Comparar.vue no muestra el valor ERA5 (1,96)"
-
-
 def test_main_ts_referencia_la_cifra() -> None:
     """`main.ts` declara la cita larga con la cifra 8,9."""
     src = _leer(_MAIN_TS)
@@ -112,7 +77,7 @@ def test_main_ts_referencia_la_cifra() -> None:
 
 def test_umbral_40_visible_en_al_menos_un_nivel() -> None:
     """`40` aparece en el contexto del umbral en al menos un nivel."""
-    srcs = [_leer(_VER_VUE), _leer(_CALCULAR_VUE), _leer(_DISENAR_VUE)]
+    srcs = [_leer(_VER_VUE), _leer(_RESULTADOS_VUE)]
     encontrado = False
     for src in srcs:
         # presencia de 40 (no solo en cite footer) en contexto de umbral
@@ -129,7 +94,7 @@ def test_umbral_40_visible_en_al_menos_un_nivel() -> None:
 def test_la_cifra_no_se_deriva_en_la_presentacion() -> None:
     """Las vistas no contienen `0.089 * 100` ni formulas que deriven 8,9."""
     # Decision 20.9: ninguna magnitud mostrada se deriva en la presentacion.
-    for ruta in (_VER_VUE, _CALCULAR_VUE, _DISENAR_VUE, _COMPARAR_VUE):
+    for ruta in (_VER_VUE, _RESULTADOS_VUE):
         src = _leer(ruta)
         # busqueda de division sospechosa
         assert "0.089 * 100" not in src and "0,089 * 100" not in src, (

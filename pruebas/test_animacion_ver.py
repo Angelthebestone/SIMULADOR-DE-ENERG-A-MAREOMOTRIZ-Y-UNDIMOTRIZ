@@ -210,10 +210,9 @@ def test_18_7_variables_exactas_y_profMagnitud():
 # 18.8 — contraste tesis 8,9 vs 40 con fuentes
 def test_18_8_contraste_tesis():
     # La tarjeta de contraste salio de Ver: la cifra 8,9 vive en la ficha del
-    # emplazamiento (MapaView) y el umbral 40 en Disenar; la pantalla Ver
-    # compone ambas columnas.
+    # emplazamiento (MapaView) y el umbral 40 en el panel de resultados.
     mapa = _read(REPO / "web/src/components/MapaView.vue")
-    disenar = _read(REPO / "web/src/views/Disenar.vue")
+    disenar = _read(REPO / "web/src/components/Resultados.vue")
     # 8,9 y 40 deben aparecer con formato español (coma decimal)
     assert "8,9" in mapa or "8.9" in mapa
     assert "40" in disenar

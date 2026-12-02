@@ -324,15 +324,25 @@ const controlesActivos = computed(() => {
   }
 }
 @container (inline-size >= 34rem) {
+  /* Cuatro filas compartidas (etiqueta, cifra, pista, efecto): aunque una
+     etiqueta ocupe dos líneas, las cifras y las pistas quedan alineadas. */
   .controles-grid {
     grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
-    gap: var(--s-6);
+    grid-template-rows: auto auto auto auto;
+    column-gap: var(--s-6);
+    row-gap: 4px;
   }
 
   /* En columna estrecha la cifra va bajo la etiqueta: lado a lado se pisan. */
   .control {
+    grid-row: span 4;
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: subgrid;
     row-gap: 4px;
+  }
+
+  .etiqueta {
+    align-self: end;
   }
 
   .etiqueta {

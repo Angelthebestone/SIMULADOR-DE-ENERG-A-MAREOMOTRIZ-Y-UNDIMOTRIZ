@@ -258,48 +258,100 @@ export async function consultarCorriente(lon: number, lat: number): Promise<Recu
   };
 }
 
-/** Puntos de rango mareal verificados para la capa de dique (local, sin red).
- *  Dibuja sólo donde hay dato: los 5 sitios de fase 1. */
-export async function coleccionRangoMareal() {
-  const puntos = await cargarRangoMareal();
+/** Campo continuo del recurso (datos/marino/campo_recurso_global.py): las
+ *  celdas de la malla global y el modelo con el que se pintan las imágenes de la
+ *  carta. Aquí se aplica la misma fórmula al punto pulsado, así que la cifra de
+ *  la ficha es la del color que hay debajo del cursor. */
+type VariableCampo = "hm0_m" | "te_s" | "rango_m" | "pico_ms";
+
+type CampoGlobal = {
+  fuente: string;
+  periodo: string;
+  modelo: string;
+  exponente: number;
+  vecinos: number;
+  max_km: Record<VariableCampo, number>;
+  puntos: (number | null)[][];
+};
+
+const CAMPO_GLOBAL = "./datos/marino/campo_recurso_global.json";
+const COLUMNA: Record<VariableCampo, number> = { hm0_m: 2, te_s: 3, rango_m: 4, pico_ms: 5 };
+
+let campoCache: Promise<CampoGlobal | null> | null = null;
+let campoListo: CampoGlobal | null = null;
+
+function cargarCampo(): Promise<CampoGlobal | null> {
+  campoCache ??= fetch(CAMPO_GLOBAL)
+    .then((r) => (r.ok ? (r.json() as Promise<CampoGlobal>) : null))
+    .catch(() => null);
+  return campoCache;
+}
+
+/** Interpolación por distancia inversa (Shepard) con las `vecinos` celdas más
+ *  próximas que tienen dato: w = 1 / max(d, 1 km)^exponente. Más lejos de
+ *  `max_km` de toda celda, sin dato. Mismos parámetros que el script. */
+function estimar(
+  campo: CampoGlobal,
+  distancias: Float64Array,
+  variable: VariableCampo
+): { valor: number | null; distancia_km: number } {
+  const col = COLUMNA[variable];
+  const cerca: Array<[number, number]> = [];
+  for (let i = 0; i < campo.puntos.length; i++) {
+    const v = campo.puntos[i][col];
+    if (v == null) continue;
+    const d = distancias[i];
+    if (cerca.length < campo.vecinos) {
+      cerca.push([d, v]);
+      cerca.sort((a, b) => a[0] - b[0]);
+    } else if (d < cerca[cerca.length - 1][0]) {
+      cerca[cerca.length - 1] = [d, v];
+      cerca.sort((a, b) => a[0] - b[0]);
+    }
+  }
+  if (!cerca.length) return { valor: null, distancia_km: Infinity };
+  const masCerca = cerca[0][0];
+  if (masCerca > campo.max_km[variable]) return { valor: null, distancia_km: masCerca };
+  let suma = 0;
+  let pesos = 0;
+  for (const [d, v] of cerca) {
+    const w = 1 / Math.max(d, 1) ** campo.exponente;
+    suma += w * v;
+    pesos += w;
+  }
+  return { valor: suma / pesos, distancia_km: masCerca };
+}
+
+function distanciasA(campo: CampoGlobal, lon: number, lat: number): Float64Array {
+  const d = new Float64Array(campo.puntos.length);
+  for (let i = 0; i < campo.puntos.length; i++) {
+    d[i] = distanciaKm(lon, lat, campo.puntos[i][0] as number, campo.puntos[i][1] as number);
+  }
+  return d;
+}
+
+/** Celdas reales del campo, para marcarlas sobre la imagen al acercarse: se ve
+ *  dónde hay medida y dónde el color es estimación. */
+export async function coleccionCeldas() {
+  const campo = await cargarCampo();
+  campoListo = campo;
   return {
     type: "FeatureCollection" as const,
-    features: puntos.map((p) => ({
+    features: (campo?.puntos ?? []).map((p, i) => ({
       type: "Feature" as const,
-      geometry: { type: "Point" as const, coordinates: [p.lon, p.lat] },
+      geometry: { type: "Point" as const, coordinates: [p[0] as number, p[1] as number] },
       properties: {
-        id: p.id,
-        nombre: p.nombre,
-        rango_m: p.rango_m,
-        fuente: "FES2014 vía AVISO, 2*(M2+S2+K1+O1)",
-        estado: "verificado",
+        id: `celda_${i}`,
+        kw_m: p[2] != null && p[3] != null ? Math.round(0.49 * p[2] * p[2] * p[3] * 10) / 10 : null,
+        rango_m: p[4],
+        pico_ms: p[5],
       },
     })),
   };
 }
 
-/** Puntos de corriente para la capa de turbina (local, sin red).
- *  Hoy la ingesta GLORYS está pendiente: cada punto declara su estado y el
- *  mapa pinta «pendiente» en vez de inventar una velocidad. */
-export async function coleccionCorrientes() {
-  const puntos = await cargarCorrientes();
-  return {
-    type: "FeatureCollection" as const,
-    features: puntos.map((p, i) => ({
-      type: "Feature" as const,
-      geometry: { type: "Point" as const, coordinates: [p.lon, p.lat] },
-      properties: {
-        id: `glorys_${i}`,
-        velocidad_ms: p.velocidad_ms,
-        fuente: "GLORYS12 1/12° (pendiente de ingesta)",
-        estado: p.estado,
-      },
-    })),
-  };
-}
-
-/** Recurso global del punto libre: ola, rango de marea y pico de corriente de la
- *  celda de mar más próxima (datos/marino/descargar_recurso_global.py). */
+/** Recurso global del punto libre: ola, rango de marea y pico de corriente
+ *  estimados por el campo continuo en ese punto. */
 export type RecursoGlobal = {
   hm0_m: number | null;
   te_s: number | null;
@@ -309,45 +361,41 @@ export type RecursoGlobal = {
   fuente: string;
 };
 
-type MallaGlobal = { fuente: string; periodo: string; puntos: (number | null)[][] };
-
-const RECURSO_GLOBAL = "./datos/marino/recurso_global.json";
-// La ola cambia poco en cientos de km de mar abierto; la marea y la corriente
-// cambian de una ensenada a la siguiente, así que solo valen muy cerca.
-const MAX_KM_OLEAJE = 400;
-const MAX_KM_MAREA = 100;
-
-let globalCache: Promise<MallaGlobal | null> | null = null;
-
-function cargarGlobal(): Promise<MallaGlobal | null> {
-  globalCache ??= fetch(RECURSO_GLOBAL)
-    .then((r) => (r.ok ? (r.json() as Promise<MallaGlobal>) : null))
-    .catch(() => null);
-  return globalCache;
+export async function consultarRecursoGlobal(lon: number, lat: number): Promise<RecursoGlobal | null> {
+  const campo = await cargarCampo();
+  if (!campo) return null;
+  const d = distanciasA(campo, lon, lat);
+  const hm0 = estimar(campo, d, "hm0_m");
+  const te = estimar(campo, d, "te_s");
+  const rango = estimar(campo, d, "rango_m");
+  const pico = estimar(campo, d, "pico_ms");
+  const km = Math.round(Math.min(hm0.distancia_km, rango.distancia_km));
+  return {
+    // Sin redondear: la ficha calcula 0,49·Hm0²·Te con estos valores y debe dar
+    // la misma cifra que la lectura del cursor; el formato redondea al mostrar.
+    hm0_m: hm0.valor != null && te.valor != null ? hm0.valor : null,
+    te_s: hm0.valor != null && te.valor != null ? te.valor : null,
+    rango_m: rango.valor,
+    pico_ms: pico.valor,
+    distancia_km: km,
+    fuente: `${campo.fuente}, ${campo.periodo}; estimado entre las ${campo.vecinos} celdas más próximas (la primera a ${km} km)`,
+  };
 }
 
-export async function consultarRecursoGlobal(lon: number, lat: number): Promise<RecursoGlobal | null> {
-  const malla = await cargarGlobal();
-  if (!malla) return null;
-  let mejor: (number | null)[] | null = null;
-  let mejorKm = Infinity;
-  for (const p of malla.puntos) {
-    const d = distanciaKm(lon, lat, p[0] as number, p[1] as number);
-    if (d < mejorKm) {
-      mejorKm = d;
-      mejor = p;
-    }
+/** Estimación síncrona para el cursor sobre la carta: undefined mientras el
+ *  campo no ha cargado (la primera llamada lo pide). */
+
+export function estimarEnCursor(lon: number, lat: number): { kw_m: number | null; rango_m: number | null; pico_ms: number | null } | undefined {
+  if (!campoListo) {
+    void cargarCampo().then((c) => (campoListo = c));
+    return undefined;
   }
-  if (!mejor) return null;
-  const [, , hm0, te, , rango, pico] = mejor;
-  const olaCerca = mejorKm <= MAX_KM_OLEAJE;
-  const mareaCerca = mejorKm <= MAX_KM_MAREA;
+  const d = distanciasA(campoListo, lon, lat);
+  const hm0 = estimar(campoListo, d, "hm0_m").valor;
+  const te = estimar(campoListo, d, "te_s").valor;
   return {
-    hm0_m: olaCerca ? hm0 : null,
-    te_s: olaCerca ? te : null,
-    rango_m: mareaCerca ? rango : null,
-    pico_ms: mareaCerca ? pico : null,
-    distancia_km: Math.round(mejorKm),
-    fuente: `${malla.fuente}, ${malla.periodo}; celda a ${Math.round(mejorKm)} km`,
+    kw_m: hm0 != null && te != null ? 0.49 * hm0 * hm0 * te : null,
+    rango_m: estimar(campoListo, d, "rango_m").valor,
+    pico_ms: estimar(campoListo, d, "pico_ms").valor,
   };
 }

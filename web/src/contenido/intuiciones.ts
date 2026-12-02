@@ -1,4 +1,4 @@
-// Intuiciones físicas por fórmula del nivel Calcular.
+// Intuiciones físicas de cada magnitud, para las anotaciones de la escena.
 //
 // Una sola línea en lenguaje corriente (< 25 palabras) que traduce la
 // expresión KaTeX a una idea observable: por qué una magnitud escala con

@@ -4,6 +4,14 @@
 @layer base, componentes;
 
 @layer base {
+  /* Sin esto, `block-size: 100%` más relleno desborda la caja: las fichas
+     del catálogo se pisaban entre filas. */
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
   html,
   body {
     margin: 0;
@@ -87,7 +95,7 @@
     display: flex;
     align-items: center;
     gap: var(--s-3) var(--s-4);
-    min-block-size: 3rem;
+    min-block-size: 3.5rem;
     padding: var(--s-1) var(--s-4);
     color: var(--marco-tinta);
     background: var(--marco);
@@ -204,6 +212,11 @@
 
   .btn-barra:hover {
     border-color: var(--marco-recurso);
+  }
+
+  /* En la barra oscura el foco va en lima: el verde de foco no contrasta. */
+  .barra-flujo :focus-visible {
+    outline-color: var(--marco-captado);
   }
 
   .btn-barra[aria-pressed='true'] {

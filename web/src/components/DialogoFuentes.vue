@@ -1,8 +1,15 @@
 <template>
-  <dialog ref="dlg" class="dlg-fuentes" data-testid="dialogo-fuentes" aria-labelledby="h-fuentes" @close="alCerrar">
+  <dialog
+    ref="dlg"
+    class="dlg-fuentes"
+    data-testid="dialogo-fuentes"
+    aria-labelledby="h-fuentes"
+    @close="alCerrar"
+    @click="alPulsarFondo"
+  >
     <header class="dlg-cabecera">
       <h2 id="h-fuentes">Fuentes</h2>
-      <button class="dlg-cerrar" data-testid="cerrar-fuentes" @click="cerrar">
+      <button type="button" class="dlg-cerrar" data-testid="cerrar-fuentes" @click="cerrar">
         <Icono icono="cerrar" nombre="Cerrar fuentes" />
       </button>
     </header>
@@ -39,7 +46,9 @@ const GRUPOS = [
     titulo: 'Recurso marino en cualquier punto',
     refs: [
       { clave: 'ERA5-Ocean vía Open-Meteo Marine', texto: 'Reanálisis global de oleaje (Hm0, Te) en rejilla de 0,5°, 2015-2024. Alimenta la carta mundial y los puntos que eliges a mano.' },
-      { clave: 'FES2014 (Esri)', texto: 'Rango de marea global a partir de las constituyentes M2, S2, K1 y O1.' },
+      { clave: 'Mercator SMOC vía Open-Meteo Marine', texto: 'Rango de marea y corriente de pico de la malla costera mundial (15 días horarios de marzo de 2024, un ciclo de vivas y muertas). Alimenta las capas de dique y turbina y los puntos que eliges a mano.' },
+      { clave: 'FES2014 (Esri)', texto: 'Rango de marea de cinco sitios de referencia en Colombia, a partir de las constituyentes M2, S2, K1 y O1. Respaldo cuando la malla no tiene dato cerca.' },
+      { clave: 'Campo continuo de la carta', texto: 'Entre las celdas medidas, el color del mapa y la cifra de un punto libre se estiman con la misma fórmula: distancia inversa sobre la esfera con las 12 celdas más próximas. Validación dejando una celda fuera: R² 0,87 en altura de ola, 0,89 en rango de marea y 0,24 en corriente de pico, que depende de estrechos y fondos que la malla no resuelve. Al acercarse, los puntos marcan dónde hay medida.' },
       { clave: 'GEBCO 2023 · GMRT', texto: 'Batimetría: profundidad del fondo y transectos hacia la costa.' },
       { clave: 'Natural Earth', texto: 'Contorno de tierra y línea de costa de la carta.' },
       { clave: 'Fuentes de cada sitio', texto: 'Cada punto de la carta cita su origen (EMEC, Wavec, FORCE, K-water, US DOE…). Medición revisada por pares de uno de ellos: Ortega et al. 2013, Renewable Energy 57, 240-248 (8,9 kW/m).' },
@@ -76,6 +85,14 @@ function cerrar() {
   dlg.value?.close()
 }
 
+/** Un clic en el velo (fuera de la caja del diálogo) también lo cierra. */
+function alPulsarFondo(e: MouseEvent) {
+  const caja = dlg.value?.getBoundingClientRect()
+  if (!caja || e.target !== dlg.value) return
+  const fuera = e.clientX < caja.left || e.clientX > caja.right || e.clientY < caja.top || e.clientY > caja.bottom
+  if (fuera) cerrar()
+}
+
 // `close` lo emite tanto el botón como la tecla ESC del propio <dialog>: el
 // foco vuelve al disparador por las dos vías sin duplicar el manejador.
 function alCerrar() {
@@ -95,10 +112,12 @@ defineExpose({ abrir, cerrar })
   border-radius: var(--radio-caja);
   background: var(--panel);
   color: var(--tinta);
+  box-shadow: var(--sombra-escena);
 }
 
 .dlg-fuentes::backdrop {
   background: oklch(0.2 0.02 240 / 0.45);
+  backdrop-filter: blur(2px);
 }
 
 .dlg-cabecera {
@@ -115,6 +134,11 @@ defineExpose({ abrir, cerrar })
 
 .dlg-cabecera h2 {
   font-size: var(--text-seccion);
+}
+
+.dlg-cerrar:hover {
+  border-color: var(--tenue);
+  background: var(--superficie);
 }
 
 .dlg-cerrar {
@@ -165,6 +189,8 @@ defineExpose({ abrir, cerrar })
   font-size: var(--text-meta);
   line-height: 1.6;
   color: var(--tenue);
+  /* La cita va en líneas: una por bloque de fuentes, como se copia. */
+  white-space: pre-line;
   overflow-wrap: anywhere;
 }
 

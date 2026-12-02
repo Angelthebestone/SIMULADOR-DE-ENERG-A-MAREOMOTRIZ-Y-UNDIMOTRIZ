@@ -1,15 +1,16 @@
-import { createApp } from 'vue'
+import { createApp, defineAsyncComponent } from 'vue'
 import './styles/tokens.css'
 import './styles/fuentes.css'
 import './styles/semaforo.css'
 import './styles/app.css'
 import './flujo/flujo.css'
-import 'maplibre-gl/dist/maplibre-gl.css'
 import Ver from './views/Ver.vue'
 import Portada from './views/Portada.vue'
 import Tecnologia from './views/Tecnologia.vue'
 import OrigenDatos from './views/OrigenDatos.vue'
-import MapaView from './components/MapaView.vue'
+// MapLibre + PMTiles (~800 kB) solo se usan en el paso «Lugar»: se cargan
+// aparte para que la portada y la simulación no los esperen.
+const MapaView = defineAsyncComponent(() => import('./components/MapaView.vue'))
 import Icono from './components/Icono.vue'
 import DialogoFuentes from './components/DialogoFuentes.vue'
 import Resultados from './components/Resultados.vue'
@@ -27,7 +28,7 @@ import {
 } from './flujo/estado'
 
 const CITA = `SIMULADOR DE ENERGÍA MARINA — RECURSO, CAPTURA Y COSTES
-Recurso de oleaje: ERA5-Ocean vía Open-Meteo Marine (MFWAM) · Marea: FES2014 (Esri) y estaciones IOC
+Recurso de oleaje: ERA5-Ocean vía Open-Meteo Marine (MFWAM) · Marea y corriente: Mercator SMOC vía Open-Meteo, FES2014 (Esri) y estaciones IOC
 Plantas reales: Wikipedia, EMEC, Tethys (PNNL) y K-water · Captura: Falnes (2002), Babarit et al. (2012)
 Medición revisada por pares de uno de los puntos de la carta: Ortega et al. (2013), Renewable Energy 57, 8,9 kW/m
 Batimetría: GEBCO 2023 y GMRT Lamont-Doherty · Contorno de tierra: Natural Earth
@@ -49,9 +50,9 @@ const PLANTILLA = `
           <button
             type="button"
             class="paso"
-            :class="{ hecho: p.id < paso, actual: p.id === paso }"
+            :class="{ hecho: p.id < paso || (p.id > paso && p.id <= pasoMaximo), actual: p.id === paso }"
             :aria-current="p.id === paso ? 'step' : undefined"
-            :disabled="p.id > paso"
+            :disabled="p.id > pasoMaximo"
             @click="irA(p.id)"
           >
             <span class="paso-num">{{ p.id }}</span>
@@ -102,6 +103,7 @@ const PLANTILLA = `
           :sitio-id="params.sitio_id"
           :sitio-nombre="nombreSitio"
           :sitio-fuente="fuenteSitio"
+          :sitio-extra="sitioLibre"
           :dispositivo="params.dispositivo"
           @elegir-origen="alElegirOrigen"
           @update:params="aplicarParams"
@@ -138,6 +140,7 @@ const PLANTILLA = `
                   compacto
                   :centro="centroSitio"
                   :sitio-activo="params.sitio_id"
+                  :sitio-extra="sitioLibre"
                   :dispositivo="params.dispositivo"
                   @seleccionar-sitio="alSeleccionarSitioMapa"
                   @ir-a-simulador="alSeleccionarSitioMapa" />
@@ -170,12 +173,20 @@ const app = createApp({
       mapaReplegado: window.innerWidth < 768,
       centroSitio: null as [number, number] | null,
       paso: 1 as Paso,
+      // Hasta dónde se ha llegado: la barra deja volver a cualquier paso ya
+      // visitado sin obligar a recorrer otra vez los intermedios.
+      pasoMaximo: 1 as Paso,
       familia: 'undimotriz' as Familia,
       origen: 'lugar' as Origen,
       resultado: null as Record<string, any> | null,
       viviendas: null as number | null,
       error: '' as string,
       cargando: false,
+      // Valores del mar del último punto real: al volver de «Valores libres» a
+      // «Lugar real» se recuperan, para que el nombre y las cifras coincidan.
+      paramsSitio: { ...SITIO_INICIAL.absorbedor_puntual.params } as Partial<Params>,
+      // Punto libre elegido en la carta: cada mapa nuevo lo vuelve a pintar.
+      sitioLibre: null as SitioMapa | null,
       nombreSitio: SITIO_INICIAL.absorbedor_puntual.nombre,
       fuenteSitio: SITIO_INICIAL.absorbedor_puntual.fuente,
       params: { ...PARAMS_INICIALES } as Params,
@@ -195,23 +206,27 @@ const app = createApp({
   methods: {
     irA(p: Paso) {
       this.paso = p
+      if (p > this.pasoMaximo) this.pasoMaximo = p
     },
     alElegirFamilia(f: Familia) {
       this.familia = f
       this.alElegirTecnologia(dispositivoPorDefecto(f))
-      this.paso = 2
+      this.irA(2)
     },
     alElegirTecnologia(id: string) {
       this.familia = familiaDeDispositivo(id)
       const inicio = SITIO_INICIAL[id]
       if (inicio) {
         this.centroSitio = null
+        this.sitioLibre = null
         this.nombreSitio = inicio.nombre
         this.fuenteSitio = inicio.fuente
+        this.paramsSitio = { ...inicio.params }
       }
       this.aplicarParams({ ...inicio?.params, dispositivo: id })
     },
     alElegirOrigen(o: Origen) {
+      if (o === 'lugar' && this.origen === 'personalizado') this.aplicarParams({ ...this.paramsSitio })
       this.origen = o
     },
     aplicarParams(cambios: Partial<Params>) {
@@ -228,6 +243,8 @@ const app = createApp({
       if (s.profundidad_m) cambios.profundidad_m = s.profundidad_m
       cambios.rango_m = s.rango_m ?? undefined
       cambios.velocidad_ms = s.velocidad_ms ?? undefined
+      this.paramsSitio = { ...cambios }
+      if (s.id.startsWith('punto_')) this.sitioLibre = s
       this.origen = 'lugar'
       this.centroSitio = Number.isFinite(s.lon) && Number.isFinite(s.lat) ? [s.lon, s.lat] : null
       this.nombreSitio = s.nombre || this.nombreSitio
@@ -236,8 +253,9 @@ const app = createApp({
     },
     alIrASimulador(s: SitioMapa) {
       this.alSeleccionarSitioMapa(s)
-      this.paso = 4
-      ;(this.$refs.ver as { enfocar?: () => void } | undefined)?.enfocar?.()
+      this.irA(4)
+      // La escena no existe hasta que Vue pinta el paso 4.
+      this.$nextTick(() => (this.$refs.ver as { enfocar?: () => void } | undefined)?.enfocar?.())
     },
     async ejecutar() {
       // La boya tarda más que la turbina: una respuesta vieja no debe pisar a la nueva.

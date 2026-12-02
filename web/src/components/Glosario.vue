@@ -40,32 +40,39 @@ const definicion = computed(() => TERMINOS[props.term] ?? '')
 .glosario {
   position: relative;
   display: inline;
-  border-bottom: 1px dotted var(--color-texto-secundario, currentColor);
+  border-bottom: 1px dotted var(--tenue);
   cursor: help;
   outline: none;
 }
 .glosario:focus-visible {
-  border-bottom: 1px solid var(--color-foco, currentColor);
+  border-bottom: 1px solid var(--foco);
+  outline: 2px solid var(--foco);
+  outline-offset: 2px;
+  border-radius: 2px;
 }
 .glosario-popover {
   position: absolute;
-  bottom: 100%;
+  bottom: calc(100% + 4px);
   left: 0;
   z-index: 100;
   display: flex;
   flex-direction: column;
   gap: 0.25em;
-  min-width: 18em;
-  max-width: 28em;
+  min-width: min(18em, 70vw);
+  max-width: min(28em, 80vw);
   padding: 0.5em 0.75em;
   font-size: 0.85em;
   line-height: 1.35;
-  color: var(--color-texto, currentColor);
-  background: var(--color-panel, #fff);
-  border: 1px solid var(--color-borde, #ccc);
-  border-radius: 4px;
-  box-shadow: 0 2px 8px rgb(0 0 0 / 12%);
+  /* Tokens reales del proyecto: antes apuntaba a --color-* que no existen. */
+  font-family: var(--font-sans);
+  color: var(--tinta);
+  background: var(--panel);
+  border: 1px solid var(--borde);
+  border-radius: var(--radio);
+  box-shadow: var(--sombra-escena);
   white-space: normal;
+  text-transform: none;
+  letter-spacing: normal;
 }
 .glosario-titulo {
   font-weight: 600;

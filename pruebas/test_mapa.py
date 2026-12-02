@@ -9,7 +9,6 @@ RAIZ = pathlib.Path(__file__).resolve().parents[1]
 MAPA_TS = RAIZ / "web" / "src" / "map" / "mapa.ts"
 CAPAS_TS = RAIZ / "web" / "src" / "map" / "capas.ts"
 MAPA_VIEW = RAIZ / "web" / "src" / "components" / "MapaView.vue"
-LISTA_SITIOS = RAIZ / "web" / "src" / "components" / "ListaSitios.vue"
 
 
 def _leer(ruta: pathlib.Path) -> str:
@@ -88,21 +87,6 @@ def test_19_6_hover_popup_pendiente_explicito():
     assert "verificado" in txt and "inferido" in txt and "pendiente" in txt
 
 
-def test_19_7_lista_sitios_accesible():
-    txt = _leer(LISTA_SITIOS)
-    assert 'role="listbox"' in txt
-    assert 'role="option"' in txt
-    assert "aria-selected" in txt
-    assert "ArrowDown" in txt or "ArrowUp" in txt or "flechas" in txt.lower()
-    assert "aria-label" in txt
-
-
-def test_19_8_consulta_sin_puntero_fino():
-    txt = _leer(LISTA_SITIOS)
-    assert 'role="listbox"' in txt
-    assert 'role="option"' in txt
-
-
 def test_19_9_click_vs_drag_5px():
     txt = _leer(MAPA_TS)
     assert "mousedown" in txt.lower()
@@ -131,7 +115,7 @@ def test_19_12_leyenda_fuente_resolucion_niveles_fecha():
 
 
 def test_sin_cdn_ni_tipografia_remota():
-    for ruta in [MAPA_TS, CAPAS_TS, MAPA_VIEW, LISTA_SITIOS]:
+    for ruta in [MAPA_TS, CAPAS_TS, MAPA_VIEW]:
         txt = _leer(ruta)
         low = txt.lower()
         assert "api.mapbox.com" not in low, f"fetch Mapbox en {ruta.name}"

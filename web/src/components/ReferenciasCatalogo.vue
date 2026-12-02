@@ -100,10 +100,40 @@ h2 {
 }
 
 summary {
+  position: relative;
   display: grid;
   gap: 2px;
+  padding-inline-end: var(--s-6);
   cursor: pointer;
   list-style: none;
+}
+
+/* Se despliega: un «+» que gira a «×» lo anuncia sin depender del cursor. */
+summary::after {
+  content: "+";
+  position: absolute;
+  inset-block-start: -2px;
+  inset-inline-end: 0;
+  font-size: var(--text-cuerpo);
+  font-weight: 600;
+  line-height: 1;
+  color: var(--marco-tenue);
+  transition: transform var(--dur-rapida) var(--ease-salida);
+}
+
+.ficha[open] summary::after {
+  transform: rotate(45deg);
+  color: var(--marco-recurso);
+}
+
+.ficha:hover {
+  border-color: oklch(1 0 0 / 0.3);
+}
+
+summary:focus-visible {
+  outline: 2px solid var(--marco-captado);
+  outline-offset: 4px;
+  border-radius: 4px;
 }
 
 summary::-webkit-details-marker {

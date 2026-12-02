@@ -31,6 +31,24 @@ const TIPOS: Record<string, string> = {
   ".csv": "text/csv",
 };
 
+/**
+ * JSON sin sangría y, en GeoJSON, coordenadas a 6 decimales (~0,1 m): el
+ * navegador descarga y parsea varias veces menos (RUNAP pasa de 6 MB a
+ * menos de la mitad) y el dibujo del mapa no cambia. El repositorio conserva
+ * los originales; esto solo toca la copia de `dist/`. Si un archivo no es JSON
+ * válido se copia tal cual.
+ */
+function compactarJson(archivo: string, ext: string): Buffer | string {
+  const crudo = fs.readFileSync(archivo);
+  try {
+    const datos = JSON.parse(crudo.toString("utf8"));
+    const texto = JSON.stringify(datos);
+    return ext === ".geojson" ? texto.replace(/(-?\d+\.\d{6})\d+/g, "$1") : texto;
+  } catch {
+    return crudo;
+  }
+}
+
 function copiarDatos(origen: string, destino: string): number {
   let copiados = 0;
   for (const entrada of fs.readdirSync(origen, { withFileTypes: true })) {
@@ -40,7 +58,9 @@ function copiarDatos(origen: string, destino: string): number {
       copiados += copiarDatos(desde, hacia);
     } else if (EXTENSIONES_WEB.has(path.extname(entrada.name).toLowerCase())) {
       fs.mkdirSync(path.dirname(hacia), { recursive: true });
-      fs.copyFileSync(desde, hacia);
+      const ext = path.extname(entrada.name).toLowerCase();
+      if (ext === ".json" || ext === ".geojson") fs.writeFileSync(hacia, compactarJson(desde, ext));
+      else fs.copyFileSync(desde, hacia);
       copiados += 1;
     }
   }
@@ -78,17 +98,16 @@ function datosPlugin(): Plugin {
 }
 
 /**
- * Mock de `/api/simular`, `/api/matriz` y `/api/comparar` para el dev server.
+ * Mock de `/api/simular` para el dev server.
  *
  * En producción el cálculo llega por el puente `window.pywebview.api`
- * (`app/carcasa.py`); estos endpoints sólo existen aquí, para que la suite e2e
+ * (`app/carcasa.py`); este endpoint sólo existe aquí, para que la suite e2e
  * y el desarrollo con `npm run dev` no necesiten levantar Python.
  *
  * La forma del contrato es la de `app/contrato.py::serializar_contrato`:
  * `resultado.eslabones`, `resultado.recurso`, `resultado.series`, `formulas`
  * como triple (latex, texto, unidades). Antes devolvía un contrato recortado
- * sin eslabones ni fórmulas, así que Comparar y Calcular seguían vacíos
- * incluso con el mock respondiendo 200.
+ * sin eslabones ni fórmulas.
  */
 const RHO = 1025;
 const G = 9.81;
@@ -172,7 +191,14 @@ function contratoSimulado(params: Record<string, unknown>) {
   }
 
   const resultado = {
-    recurso: { hm0, te, profundidad_m: profundidad, rango_m: 0.4, velocidad_ms: 0 },
+    // Como el motor (app/servicio.py): la marea pedida manda sobre la del sitio.
+    recurso: {
+      hm0,
+      te,
+      profundidad_m: profundidad,
+      rango_m: params.rango_m != null ? Number(params.rango_m) : 0.4,
+      velocidad_ms: params.velocidad_ms != null ? Number(params.velocidad_ms) : 0,
+    },
     eslabones,
     potencia_nominal_w: potenciaNominal,
     produccion_anual_mwh: aep,
@@ -239,55 +265,12 @@ function apiMocksPlugin(): Plugin {
       return responder(res, contratoSimulado(await leerCuerpo(req)));
     }
 
-    if (url.startsWith("/api/comparar") && req.method === "POST") {
-      const p = await leerCuerpo(req);
-      const a = contratoSimulado({ ...p, dispositivo: p.clave_a });
-      const b = contratoSimulado({ ...p, dispositivo: p.clave_b, b_pto_ns_m: Number(p.b_pto_ns_m ?? 80_000) * 1.6 });
-      return responder(res, {
-        a: a.resultado,
-        b: b.resultado,
-        recurso: a.resultado.recurso,
-        eslabon_que_separa: "captura",
-      });
-    }
-
-    if (url.startsWith("/api/matriz") && req.method === "POST") {
-      // El cliente aborta con AbortController; Node avisa con 'aborted'/'close'.
-      let abortado = false;
-      req.on("aborted", () => { abortado = true; });
-      req.on("close", () => { abortado = true; });
-      res.statusCode = 200;
-      res.setHeader("Content-Type", "application/json");
-      const pasos = [5, 10, 18, 27, 36, 45, 55, 64, 73, 82, 91, 100];
-      let i = 0;
-      const tick = () => {
-        if (abortado || res.writableEnded) return;
-        if (i >= pasos.length) {
-          res.end(JSON.stringify({
-            figura_matriz: {
-              data: [{ x: [4, 6, 8, 10], y: [0.5, 1.5, 2.5, 3.5], z: [[1, 2, 3, 2], [2, 5, 8, 5], [3, 8, 14, 9], [3, 9, 16, 10]], type: "heatmap", colorscale: "Blues" }],
-              layout: { xaxis: { title: "Te (s)" }, yaxis: { title: "Hs (m)" } },
-              detalle: "matriz calculada — 85 celdas Hs x Te",
-            },
-            progreso: 100,
-            cancelado: false,
-          }));
-          return;
-        }
-        try { res.write(JSON.stringify({ progreso: pasos[i], parcial: i < pasos.length - 1 }) + "\n"); } catch { return; }
-        i += 1;
-        setTimeout(tick, 80);
-      };
-      setTimeout(tick, 30);
-      return;
-    }
-
     res.statusCode = 404;
     res.end("{}");
   }
 
   return {
-    name: "api-mocks-matriz-simular",
+    name: "api-mock-simular",
     configureServer(server: ViteDevServer) {
       server.middlewares.use((req, res, next) => {
         if ((req.url || "").startsWith("/api/")) handle(req, res);

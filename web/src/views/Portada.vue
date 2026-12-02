@@ -52,29 +52,23 @@
 
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { MarRealista } from '../components/MarRealista'
+import { montarMar } from '../components/marDiferido'
 import Icono from '../components/Icono.vue'
 import type { Familia } from '../flujo/estado'
 
 const emit = defineEmits<{ (e: 'elegir-familia', f: Familia): void }>()
 
 const marRef = ref<HTMLElement | null>(null)
-let mar: MarRealista | null = null
+let desmontarMar: (() => void) | null = null
 
 onMounted(() => {
-  if (!marRef.value) return
-  try {
-    mar = new MarRealista(marRef.value)
-    mar.arrancar()
-  } catch {
-    // Sin WebGL la portada mantiene el degradado CSS del contenedor.
-    mar = null
-  }
+  // Sin WebGL (o mientras llega Three) la portada mantiene el degradado CSS.
+  if (marRef.value) desmontarMar = montarMar(marRef.value)
 })
 
 onBeforeUnmount(() => {
-  mar?.detener()
-  mar = null
+  desmontarMar?.()
+  desmontarMar = null
 })
 </script>
 
@@ -131,9 +125,12 @@ onBeforeUnmount(() => {
   z-index: 1;
   display: grid;
   gap: var(--s-3);
-  align-content: center;
+  /* `safe`: en pantallas bajas el contenido no se corta por arriba, se desplaza. */
+  align-content: safe center;
   justify-items: center;
   inline-size: 100%;
+  max-block-size: 100%;
+  overflow-y: auto;
   padding: var(--s-9) var(--s-4);
   text-align: center;
   color: oklch(0.98 0.005 106);
@@ -214,6 +211,9 @@ onBeforeUnmount(() => {
 
 .entrada {
   display: grid;
+  /* Arriba y no centrado: los dos títulos quedan a la misma altura aunque un
+     ejemplo ocupe dos líneas. */
+  align-content: start;
   gap: var(--s-1);
   justify-items: center;
   padding: var(--s-6) var(--s-4);
@@ -238,6 +238,10 @@ onBeforeUnmount(() => {
   transform: translateY(-2px);
 }
 
+.entrada:active {
+  transform: translateY(0);
+}
+
 .entrada-nombre {
   font-family: var(--font-display);
   font-size: var(--text-nivel);
@@ -252,7 +256,8 @@ onBeforeUnmount(() => {
 }
 
 .portada :focus-visible {
-  outline: 2px solid var(--foco);
+  /* Sobre el mar oscuro el verde de foco no se ve: lima de marca. */
+  outline: 2px solid var(--marco-captado);
   outline-offset: 3px;
   border-radius: 4px;
 }

@@ -47,18 +47,39 @@ const puente: Promise<PuenteApi | null> = EN_CARCASA
     })
   : Promise.resolve(null)
 
+// El cálculo es determinista: mover un mando y volver, o regresar a una
+// tecnología ya vista, repite parámetros exactos. Se guarda el texto de la
+// respuesta (no el objeto, que la vista puede envolver o mutar) y se vuelve a
+// parsear: ~1 ms frente a una ida y vuelta al servidor.
+const CACHE_MAX = 64
+const cache = new Map<string, string>()
+
 export async function simular(params: Params, signal?: AbortSignal): Promise<unknown> {
   const api = await puente
   if (api?.simular) return api.simular(params as unknown as Record<string, unknown>)
 
+  const cuerpo = JSON.stringify(params)
+  const guardado = cache.get(cuerpo)
+  if (guardado !== undefined) {
+    cache.delete(cuerpo)
+    cache.set(cuerpo, guardado)
+    return JSON.parse(guardado)
+  }
+
   const r = await fetch('/api/simular', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(params),
+    body: cuerpo,
     signal,
   })
   if (!r.ok) throw new Error(`el servicio de cálculo respondió ${r.status}`)
-  return r.json()
+  const texto = await r.text()
+  const contrato = JSON.parse(texto)
+  if (!contrato?.error && !contrato?.cancelado) {
+    cache.set(cuerpo, texto)
+    if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value as string)
+  }
+  return contrato
 }
 
 export async function cancelar(): Promise<void> {

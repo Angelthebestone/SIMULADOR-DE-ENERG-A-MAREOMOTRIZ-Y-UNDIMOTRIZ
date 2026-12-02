@@ -30,6 +30,29 @@
 
     <p v-if="mediaTexto" class="media" data-testid="potencia-media">{{ mediaTexto }}</p>
 
+    <!-- La conclusión del simulador: el recurso del punto frente al umbral de
+         granja comercial y frente a la única medición revisada de la carta. -->
+    <section v-if="umbral" class="umbral" aria-labelledby="titulo-umbral" data-testid="umbral-granja">
+      <h3 id="titulo-umbral" class="rotulo">¿Da para una granja?</h3>
+      <div class="umbral-escala" aria-hidden="true">
+        <span class="umbral-relleno" :style="{ inlineSize: umbral.ancho }"></span>
+        <span class="umbral-marca umbral-marca--isla" :style="{ insetInlineStart: posicionEscala(8.9) }"></span>
+        <span class="umbral-marca umbral-marca--granja" :style="{ insetInlineStart: posicionEscala(UMBRAL_GRANJA_KW_M) }"></span>
+      </div>
+      <div class="umbral-topes" aria-hidden="true">
+        <span>0</span>
+        <span :style="{ insetInlineStart: posicionEscala(8.9) }">8,9</span>
+        <span :style="{ insetInlineStart: posicionEscala(UMBRAL_GRANJA_KW_M) }">40</span>
+        <span>{{ ESCALA_MAX_KW_M }} kW/m</span>
+      </div>
+      <p class="umbral-texto">
+        Este punto: <strong>{{ umbral.valor }} kW/m</strong>, {{ umbral.veredicto }}.
+        El umbral de una granja comercial está en <strong>40 kW/m</strong> (Osorio et al. 2016;
+        Handbook cap. 1). Isla Fuerte, la única medición revisada de la carta, da 8,9 kW/m
+        (Ortega et al. 2013).
+      </p>
+    </section>
+
     <p v-if="error" class="aviso aviso--error" data-testid="aviso-error">
       <Icono icono="error" tamano="sm" />
       <span>{{ error }}</span>
@@ -64,7 +87,7 @@
       </details>
     </section>
 
-    <article class="viviendas" data-testid="tarjeta-viviendas" aria-live="polite">
+    <article v-if="viviendas !== null || cargando || kwhDia !== null" class="viviendas" data-testid="tarjeta-viviendas" aria-live="polite">
       <Icono icono="vivienda" tamano="sm" />
       <span v-if="viviendas !== null">Alcanza para <strong>{{ formatearNumero(viviendas, 0) }} viviendas</strong></span>
       <span v-else-if="cargando">integrando la cadena…</span>
@@ -111,7 +134,27 @@ const recurso = computed(() => {
   const d = props.params.dispositivo;
   if (d === "turbina_corriente") return { valor: num(r?.recurso?.velocidad_ms), unidad: "m/s", dec: 1, etiqueta: "Corriente de pico" };
   if (d === "embalse") return { valor: num(r?.recurso?.rango_m), unidad: "m", dec: 1, etiqueta: "Rango de marea" };
-  return { valor: num(r?.eslabones?.[0]?.detalle?.j_w_m) / 1000, unidad: "kW/m", dec: 1, etiqueta: "Recurso" };
+  return { valor: num(r?.eslabones?.[0]?.detalle?.j_w_m) / 1000, unidad: "kW/m", dec: 1, etiqueta: "Potencia del oleaje" };
+});
+
+/** Umbral de granja comercial (app/tesis.py: Osorio et al. 2016) y tope de la
+ *  escala: la misma de la leyenda de la carta (80+ kW/m). */
+const UMBRAL_GRANJA_KW_M = 40;
+const ESCALA_MAX_KW_M = 80;
+
+function posicionEscala(kwm: number): string {
+  return `${(Math.min(kwm, ESCALA_MAX_KW_M) / ESCALA_MAX_KW_M) * 100}%`;
+}
+
+const umbral = computed(() => {
+  if (props.params.dispositivo !== "absorbedor_puntual") return null;
+  const v = recurso.value.valor;
+  if (!Number.isFinite(v)) return null;
+  const veredicto =
+    v >= UMBRAL_GRANJA_KW_M
+      ? "por encima del umbral"
+      : `el ${formatearNumero((v / UMBRAL_GRANJA_KW_M) * 100, 0)} % del umbral`;
+  return { valor: formatearNumero(v, 1), veredicto, ancho: posicionEscala(v) };
 });
 
 const kpis = computed(() => {
@@ -320,6 +363,78 @@ const textoDia = computed(() => {
   margin: calc(var(--s-2) * -1) 0 0;
   font-size: var(--text-meta);
   color: var(--tenue);
+}
+
+.umbral {
+  display: grid;
+  gap: 6px;
+}
+
+.umbral .rotulo {
+  margin: 0;
+}
+
+/* Contenedor: el degradado del relleno se mide sobre la escala entera, así
+   el color de cada tramo es el de la leyenda de la carta. */
+.umbral-escala {
+  container-type: inline-size;
+  position: relative;
+  block-size: 10px;
+  border-radius: 5px;
+  background: var(--superficie);
+}
+
+.umbral-relleno {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  border-radius: 5px;
+  background: linear-gradient(to right, var(--rampa-0), var(--rampa-1), var(--rampa-2), var(--rampa-3));
+  background-size: 100cqi 100%;
+  transition: inline-size var(--dur-media) var(--ease-salida);
+}
+
+/* Marcas: 8,9 (Isla Fuerte) fina y 40 (umbral) gruesa, que es la que decide. */
+.umbral-marca {
+  position: absolute;
+  inset-block: -3px;
+  inline-size: 2px;
+  translate: -50% 0;
+  background: var(--tenue);
+}
+
+.umbral-marca--granja {
+  inline-size: 3px;
+  background: var(--tinta);
+}
+
+.umbral-topes {
+  position: relative;
+  block-size: 1.1em;
+  font-size: 11px;
+  color: var(--tenue);
+}
+
+.umbral-topes span {
+  position: absolute;
+  translate: -50% 0;
+}
+
+.umbral-topes span:first-child {
+  inset-inline-start: 0;
+  translate: 0 0;
+}
+
+.umbral-topes span:last-child {
+  inset-inline-end: 0;
+  translate: 0 0;
+}
+
+.umbral-texto {
+  margin: 0;
+  font-size: var(--text-meta);
+  line-height: 1.45;
+  color: var(--tinta);
 }
 
 .aviso {

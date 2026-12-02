@@ -101,9 +101,13 @@
         </ul>
         <EstadoBloque
           v-if="modoActivo === 'undimotriz'"
+          class="validez"
           :estado="estadoValidez"
           :motivo="motivoValidez"
-        />
+        >
+          <!-- Dentro de rango el bloque no quedaba vacío y mudo: lo dice. -->
+          <p class="validez-ok"><span aria-hidden="true">●</span> {{ motivoValidez }}</p>
+        </EstadoBloque>
       </div>
     </div>
   </section>
@@ -112,7 +116,9 @@
 <script setup lang="ts">
 import { onMounted, onBeforeUnmount, ref, watch, computed } from "vue";
 import { AnimacionCanvas, PROFUNDIDAD_M, type TipoCimentacion } from "../components/AnimacionCanvas";
-import { Animacion3D } from "../components/Animacion3D";
+// Three.js (~600 kB) solo hace falta si se enciende la escena 3D: se carga
+// bajo demanda y el 2D arranca sin esperarlo.
+import type { Animacion3D } from "../components/Animacion3D";
 import Anotacion from "../components/Anotacion.vue";
 import ControlesFisicos from "../components/ControlesFisicos.vue";
 import EstadoBloque from "../components/EstadoBloque.vue";
@@ -149,18 +155,32 @@ const marcasFps: number[] = [];
 let fpsBajoDesde: number | null = null;
 let calidadDegradada = false;
 
+// Cada sondeo abría un contexto WebGL nuevo en cada cambio de motor; el
+// navegador limita los contextos vivos y acaba tirando el de la escena. Se
+// sondea una vez por sesión.
+let webglSoportado: boolean | null = null;
+let webglHardware: boolean | null = null;
+
 function soportaWebGL(): boolean {
+  if (webglSoportado !== null) return webglSoportado;
   try {
     const c = document.createElement("canvas");
-    return !!(c.getContext("webgl2") || c.getContext("webgl"));
+    webglSoportado = !!(c.getContext("webgl2") || c.getContext("webgl"));
   } catch {
-    return false;
+    webglSoportado = false;
   }
+  return webglSoportado;
 }
 
 /** Auto solo sube a 3D con GPU real: un rasterizador por software
  *  (SwiftShader, llvmpipe, Mesa) da WebGL válido pero pocos fps. */
 function aceleracionPorHardware(): boolean {
+  if (webglHardware !== null) return webglHardware;
+  webglHardware = sondearHardware();
+  return webglHardware;
+}
+
+function sondearHardware(): boolean {
   try {
     const c = document.createElement("canvas");
     const gl = (c.getContext("webgl2") || c.getContext("webgl")) as WebGLRenderingContext | null;
@@ -223,17 +243,28 @@ function payloadComun() {
   };
 }
 
+let modulo3D: Promise<typeof import("../components/Animacion3D")> | null = null;
+let turnoMotor = 0;
+let desmontado = false;
+
 /** Enciende el motor pedido sin perder la simulación: alimenta el payload
  *  común al motor entrante, pausa el saliente y reconecta el monitor. */
-function cambiarMotor(destino: "motor-3d" | "motor-2d") {
+async function cambiarMotor(destino: "motor-3d" | "motor-2d") {
+  const turno = ++turnoMotor;
   if (destino === "motor-3d") {
     if (!contenedor3D.value || !soportaWebGL()) {
       motorActivo.value = "motor-2d";
       return;
     }
     try {
-      if (!motor3d && contenedor3D.value) {
-        motor3d = new Animacion3D(contenedor3D.value);
+      if (!motor3d) {
+        // Mientras llega el chunk de Three se ve el 2D, que ya está listo.
+        cambiarMotor2D();
+        modulo3D ??= import("../components/Animacion3D");
+        const { Animacion3D: Motor3D } = await modulo3D;
+        // El usuario pudo pedir otro motor (o salir) mientras se descargaba.
+        if (desmontado || turno !== turnoMotor || !contenedor3D.value) return;
+        motor3d ??= new Motor3D(contenedor3D.value);
         motor3d.onFrame = onFrame3D;
       }
       if (!motor3d) {
@@ -253,9 +284,14 @@ function cambiarMotor(destino: "motor-3d" | "motor-2d") {
     } catch {
       motor3d = null;
       motorActivo.value = "motor-2d";
+      cambiarMotor2D();
     }
     return;
   }
+  cambiarMotor2D();
+}
+
+function cambiarMotor2D() {
   animacion?.cargarSimulacion(payloadComun() as never);
   if (animacion) {
     sinSerie.value = animacion.sinSerieMsg;
@@ -405,6 +441,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   animacion?.detener();
+  desmontado = true;
   motor3d?.liberar();
   motor3d = null;
 });
@@ -605,6 +642,24 @@ watch(
   border: 1px solid var(--borde-suave);
   border-radius: var(--radio-caja);
   background: var(--panel);
+}
+
+/* Aviso de validez a la derecha de la lista, en una línea discreta. */
+.validez {
+  margin-inline-start: auto;
+  font-size: var(--text-meta);
+}
+
+.validez :deep(p) {
+  margin: 0;
+}
+
+.validez-ok {
+  color: var(--tenue);
+}
+
+.validez-ok span {
+  color: var(--conf-verificado);
 }
 
 /* ---- Dispositivo en uso; se cambia en el paso 2 ---- */

@@ -1,9 +1,11 @@
 <template>
-  <span class="anotacion">
+  <span ref="raiz" class="anotacion">
     <button
+      ref="boton"
       type="button"
       class="anotacion-boton"
       :aria-expanded="abierta ? 'true' : 'false'"
+      :aria-controls="panelId"
       :aria-describedby="abierta ? panelId : undefined"
       @click="abierta = !abierta"
     >
@@ -17,13 +19,13 @@
         <Glosario :term="termino">{{ termino }}</Glosario>
       </span>
       <span v-if="textoIntuicion" class="anotacion-linea anotacion-intuicion">{{ textoIntuicion }}</span>
-      <button type="button" class="anotacion-cerrar" @click="abierta = false">Cerrar</button>
+      <button type="button" class="anotacion-cerrar" @click="cerrar(true)">Cerrar</button>
     </span>
   </span>
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import Glosario from './Glosario.vue'
 import { anotacionDe } from '../contenido/pedagogia'
 import { intuicionDe } from '../contenido/intuiciones'
@@ -38,6 +40,39 @@ const props = withDefaults(
 )
 
 const abierta = ref(false)
+const raiz = ref<HTMLElement | null>(null)
+const boton = ref<HTMLButtonElement | null>(null)
+
+function cerrar(devolverFoco = false) {
+  abierta.value = false
+  if (devolverFoco) boton.value?.focus()
+}
+
+// Se cierra como cualquier globo: clic fuera o Escape (que no sale además
+// del modo presentación: se detiene aquí).
+function alPulsarFuera(e: PointerEvent) {
+  if (raiz.value && !raiz.value.contains(e.target as Node)) cerrar()
+}
+function alTeclear(e: KeyboardEvent) {
+  if (e.key !== 'Escape') return
+  e.stopPropagation()
+  cerrar(true)
+}
+
+watch(abierta, (abre) => {
+  if (abre) {
+    document.addEventListener('pointerdown', alPulsarFuera)
+    window.addEventListener('keydown', alTeclear, true)
+  } else {
+    document.removeEventListener('pointerdown', alPulsarFuera)
+    window.removeEventListener('keydown', alTeclear, true)
+  }
+})
+
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', alPulsarFuera)
+  window.removeEventListener('keydown', alTeclear, true)
+})
 const panelId = computed(() => `anotacion-${props.elemento}`)
 const contenido = computed(() => anotacionDe(props.elemento))
 const textoIntuicion = computed(() => (props.intuicion ? intuicionDe(props.intuicion) : ''))
@@ -81,9 +116,11 @@ const textoIntuicion = computed(() => (props.intuicion ? intuicionDe(props.intui
   font-weight: 700;
 }
 .anotacion-panel {
+  /* Hacia arriba: la lista vive al pie de la escena y hacia abajo se salía
+     de la pantalla. */
   position: absolute;
   z-index: 100;
-  inset-block-start: calc(100% + 4px);
+  inset-block-end: calc(100% + 6px);
   inset-inline-start: 0;
   display: flex;
   flex-direction: column;
@@ -97,7 +134,11 @@ const textoIntuicion = computed(() => (props.intuicion ? intuicionDe(props.intui
   color: var(--tinta);
   font-size: var(--text-meta);
   line-height: 1.4;
-  box-shadow: var(--sombra-caja);
+  box-shadow: var(--sombra-escena);
+}
+.anotacion-boton[aria-expanded='true'] {
+  border-color: var(--foco);
+  background: var(--panel);
 }
 .anotacion-linea {
   margin: 0;

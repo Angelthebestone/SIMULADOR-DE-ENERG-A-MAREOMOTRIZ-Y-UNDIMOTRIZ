@@ -51,7 +51,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { MarRealista } from '../components/MarRealista'
+import { montarMar } from '../components/marDiferido'
 import { AnimacionCanvas } from '../components/AnimacionCanvas'
 import { TECNOLOGIAS_POR_FAMILIA, type Familia } from '../flujo/estado'
 import ReferenciasCatalogo from '../components/ReferenciasCatalogo.vue'
@@ -73,7 +73,7 @@ const nombreFamilia = computed(() =>
 )
 
 const marRef = ref<HTMLElement | null>(null)
-let mar: MarRealista | null = null
+let desmontarMar: (() => void) | null = null
 
 const lienzos = new Map<string, HTMLCanvasElement>()
 const previas = new Map<string, AnimacionCanvas>()
@@ -160,14 +160,7 @@ function montarPrevias() {
 }
 
 onMounted(() => {
-  if (marRef.value) {
-    try {
-      mar = new MarRealista(marRef.value)
-      mar.arrancar()
-    } catch {
-      mar = null
-    }
-  }
+  if (marRef.value) desmontarMar = montarMar(marRef.value)
   // Un fotograma para que el layout asiente antes de medir el canvas.
   requestAnimationFrame(() => montarPrevias())
 })
@@ -184,8 +177,8 @@ watch(
 )
 
 onBeforeUnmount(() => {
-  mar?.detener()
-  mar = null
+  desmontarMar?.()
+  desmontarMar = null
   for (const anim of previas.values()) anim.detener()
   previas.clear()
 })
@@ -242,7 +235,8 @@ onBeforeUnmount(() => {
   z-index: 1;
   display: grid;
   gap: var(--s-3);
-  align-content: center;
+  /* `safe`: si no cabe, se desplaza desde arriba en vez de cortar el título. */
+  align-content: safe center;
   justify-items: center;
   inline-size: 100%;
   block-size: 100%;
@@ -317,17 +311,32 @@ onBeforeUnmount(() => {
 }
 
 .opcion.activa {
-  border-color: oklch(0.85 0.17 118);
+  border-color: var(--marco-captado);
   background: oklch(0.22 0.04 200 / 0.82);
   box-shadow:
     0 8px 32px oklch(0.1 0.02 240 / 0.28),
     inset 0 0 0 1px oklch(0.85 0.17 118 / 0.55);
 }
 
+/* La elegida lo dice también con palabras, no solo con el borde. */
+.opcion-nombre::after {
+  content: "";
+}
+
+.opcion.activa .opcion-nombre::after {
+  content: "· elegida";
+  margin-inline-start: var(--s-2);
+  font-family: var(--font-sans);
+  font-size: var(--text-meta);
+  font-weight: 600;
+  vertical-align: middle;
+  color: var(--marco-captado);
+}
+
 .opcion-lienzo {
   inline-size: 100%;
   aspect-ratio: 16 / 9;
-  background: #0d2430;
+  background: var(--marco);
   overflow: hidden;
 }
 
@@ -346,13 +355,6 @@ onBeforeUnmount(() => {
 
 .opcion-detalle {
   padding-inline: var(--s-3);
-  font-size: var(--text-meta);
-  color: oklch(0.88 0.01 220);
-}
-
-.nota {
-  margin: 0;
-  max-inline-size: 36rem;
   font-size: var(--text-meta);
   color: oklch(0.88 0.01 220);
 }
@@ -380,19 +382,24 @@ onBeforeUnmount(() => {
   backdrop-filter: blur(10px);
 }
 
+.btn-atras:hover {
+  border-color: oklch(1 0 0 / 0.7);
+}
+
+/* Acción principal del flujo: el lima de marca, igual en los pasos 2 y 3. */
 .btn-seguir {
-  border: 1px solid oklch(0.72 0.15 120);
-  background: oklch(0.72 0.15 120);
-  color: oklch(0.18 0.04 140);
+  border: 1px solid var(--marco-captado);
+  background: var(--marco-captado);
+  color: var(--marco);
 }
 
 .btn-seguir:hover {
-  background: oklch(0.8 0.16 118);
-  border-color: oklch(0.8 0.16 118);
+  filter: brightness(1.08);
 }
 
 .tecnologia :focus-visible {
-  outline: 2px solid var(--foco);
+  /* Sobre el mar oscuro el verde de foco no se ve: lima de marca. */
+  outline: 2px solid var(--marco-captado);
   outline-offset: 2px;
   border-radius: 4px;
 }

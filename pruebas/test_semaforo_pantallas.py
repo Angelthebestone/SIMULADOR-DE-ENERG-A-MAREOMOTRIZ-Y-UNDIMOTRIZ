@@ -1,4 +1,4 @@
-"""Tarea 139 — Semaforo en las tres pantallas (Ver, Mapa, Disenar).
+"""Tarea 139 — Semaforo en las pantallas (Ver y Mapa; Diseñar y Comparar se retiraron).
 
 El semaforo de trazabilidad (verificado / inferido / pendiente) tiene que
 verse igual en las tres pantallas donde aparece. Esto se verifica a nivel
@@ -17,8 +17,6 @@ _RAIZ = pathlib.Path(__file__).resolve().parent.parent
 _SEMAFORO_CSS = _RAIZ / "web" / "src" / "styles" / "semaforo.css"
 _TOKENS_CSS = _RAIZ / "web" / "src" / "styles" / "tokens.css"
 _MAIN_TS = _RAIZ / "web" / "src" / "main.ts"
-_DISENAR = _RAIZ / "web" / "src" / "views" / "Disenar.vue"
-_COMPARAR = _RAIZ / "web" / "src" / "views" / "Comparar.vue"
 _MAPA_TS = _RAIZ / "web" / "src" / "map" / "mapa.ts"
 _ESTADO_BLOQUE = _RAIZ / "web" / "src" / "components" / "EstadoBloque.vue"
 
@@ -77,30 +75,6 @@ def test_estado_bloque_consume_los_tokens_del_semaforo() -> None:
     raise AssertionError(
         "EstadoBloque.vue no aplica ningun token --conf-* — diverge del semaforo"
     )
-
-
-def test_disenar_consume_los_tokens_del_semaforo() -> None:
-    """`Disenar.vue` aplica los mismos colores al borde del estado legal."""
-    disenar = _leer(_DISENAR)
-    semaforo = _leer(_SEMAFORO_CSS)
-    # la regla de estado legal usa --conf-pendiente (descartado) y
-    # --conf-inferido (restringido)
-    for token in ("--conf-inferido", "--conf-pendiente"):
-        assert token in disenar, (
-            f"Disenar.vue no consume el token {token!r}"
-        )
-        assert token in semaforo, (
-            f"semaforo.css no define el token {token!r}"
-        )
-
-
-def test_comparar_rinde_los_tres_estados_en_la_tabla() -> None:
-    """`Comparar.vue` muestra los tres estados para Isla Fuerte."""
-    src = _leer(_COMPARAR)
-    # tres filas: verificado, inferido, inferido (las dos rejillas)
-    assert "verificado" in src, "Comparar.vue no muestra estado verificado"
-    assert "inferido" in src, "Comparar.vue no muestra estado inferido"
-    assert "pendiente" in src, "Comparar.vue no muestra estado pendiente"
 
 
 def test_semaforo_y_tokens_comparten_lienzo() -> None:

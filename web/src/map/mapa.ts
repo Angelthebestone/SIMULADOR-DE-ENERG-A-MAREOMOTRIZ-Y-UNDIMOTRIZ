@@ -1,6 +1,6 @@
 import maplibregl from "maplibre-gl";
 import { Protocol } from "pmtiles";
-import { coleccionCorrientes, coleccionRangoMareal, distanciaKm } from "../datos/marino";
+import { coleccionCeldas, distanciaKm, estimarEnCursor } from "../datos/marino";
 import {
   DISTANCIA_MAX_DIQUE_COSTA_KM,
   MENSAJE_DIQUE_LEJOS,
@@ -99,14 +99,14 @@ export function actualizarSitios(map: maplibregl.Map, sitios: SitioMapa[]): void
 
 /** Tecnología activa del flujo: una sola capa de potencial a la vez, nunca
  *  todas juntas. undimotriz pinta densidad kW/m, dique pinta rango mareal m y
- *  turbina pinta velocidad media m/s. La vista la conmuta con
+ *  turbina pinta corriente de pico m/s. La vista la conmuta con
  *  `fijarTecnologiaActiva` cuando cambia el dispositivo del flujo. */
 let tecnologiaMapa: TecnologiaActiva = "undimotriz";
 
 const CAPAS_POTENCIAL: Record<TecnologiaActiva, string[]> = {
-  undimotriz: ["mapa_calor_oleaje", "potencial_oleaje_puntos"],
-  dique: ["dique_rango_puntos"],
-  turbina: ["turbina_puntos", "turbina_simbolo"],
+  undimotriz: ["campo_oleaje", "celdas_oleaje"],
+  dique: ["campo_rango", "dique_rango_puntos"],
+  turbina: ["campo_pico", "turbina_puntos"],
 };
 
 function aplicarTecnologia(map: maplibregl.Map): void {
@@ -139,11 +139,76 @@ export function tecnologiaActivaMapa(): TecnologiaActiva {
  *  dibuja la capa `tierra`), muestreados 1 de cada 4 para que la distancia
  *  mínima en cada clic cueste ~15 mil haversines en vez de 61 mil. */
 let costaCache: Promise<Array<readonly [number, number]>> | null = null;
+/** Vértices ya descargados, para medir la costa sin esperar (cursor). */
+let costaLista: Array<readonly [number, number]> | null = null;
+type Contorno = { features?: Array<{ geometry?: { type?: string; coordinates?: unknown } }> };
+let contornoCache: Promise<Contorno | null> | null = null;
+
+/** El contorno de tierra se descarga una vez y lo comparten la distancia a
+ *  costa y la prueba de punto en tierra. */
+function cargarContorno(): Promise<Contorno | null> {
+  contornoCache ??= fetch("./datos/costa/contorno_tierra.geojson")
+    .then((r) => (r.ok ? (r.json() as Promise<Contorno>) : Promise.reject(new Error(String(r.status)))))
+    .catch(() => null);
+  return contornoCache;
+}
+
+type Anillo = number[][];
+type PoligonoTierra = { caja: [number, number, number, number]; anillos: Anillo[] };
+let tierraCache: Promise<PoligonoTierra[]> | null = null;
+
+function cargarTierra(): Promise<PoligonoTierra[]> {
+  tierraCache ??= cargarContorno().then((j) => {
+    const polis: PoligonoTierra[] = [];
+    for (const f of j?.features ?? []) {
+      const g = f.geometry;
+      const lista = (g?.type === "MultiPolygon" ? g.coordinates : g?.type === "Polygon" ? [g.coordinates] : []) as Anillo[][];
+      for (const anillos of lista) {
+        const exterior = anillos[0] ?? [];
+        let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
+        for (const [x, y] of exterior) {
+          if (x < x0) x0 = x;
+          if (x > x1) x1 = x;
+          if (y < y0) y0 = y;
+          if (y > y1) y1 = y;
+        }
+        polis.push({ caja: [x0, y0, x1, y1], anillos });
+      }
+    }
+    return polis;
+  });
+  return tierraCache;
+}
+
+function dentroDeAnillo(x: number, y: number, anillo: Anillo): boolean {
+  let dentro = false;
+  for (let i = 0, j = anillo.length - 1; i < anillo.length; j = i++) {
+    const [xi, yi] = anillo[i];
+    const [xj, yj] = anillo[j];
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) dentro = !dentro;
+  }
+  return dentro;
+}
+
+/** ¿El punto cae en tierra firme? Se responde con la geometría del contorno y
+ *  no solo con lo pintado en pantalla: `queryRenderedFeatures` sobre la capa
+ *  `tierra` fallaba en el interior de los continentes (un clic en Quebec se
+ *  tomaba por mar). */
+export async function puntoEnTierra(lon: number, lat: number): Promise<boolean> {
+  const polis = await cargarTierra();
+  for (const { caja, anillos } of polis) {
+    if (lon < caja[0] || lon > caja[2] || lat < caja[1] || lat > caja[3]) continue;
+    if (!dentroDeAnillo(lon, lat, anillos[0])) continue;
+    // Dentro del exterior y fuera de todos los huecos (lagos, mares interiores).
+    if (!anillos.slice(1).some((h) => dentroDeAnillo(lon, lat, h))) return true;
+  }
+  return false;
+}
 
 function cargarCosta(): Promise<Array<readonly [number, number]>> {
-  costaCache ??= fetch("./datos/costa/contorno_tierra.geojson")
-    .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+  costaCache ??= cargarContorno()
     .then((j) => {
+      if (!j) return [] as Array<readonly [number, number]>;
       const pts: Array<readonly [number, number]> = [];
       let n = 0;
       const anda = (c: unknown): void => {
@@ -154,9 +219,9 @@ function cargarCosta(): Promise<Array<readonly [number, number]>> {
         if (Array.isArray(c)) for (const x of c) anda(x);
       };
       for (const f of j.features ?? []) anda(f.geometry?.coordinates);
+      costaLista = pts;
       return pts;
-    })
-    .catch(() => [] as Array<readonly [number, number]>);
+    });
   return costaCache;
 }
 
@@ -188,6 +253,10 @@ export function crearMapa(container: string | HTMLElement, sitios: SitioMapa[] =
     map.on("remove", () => observador.disconnect());
   }
 
+  // El contorno de tierra (1,5 MB) se pide ya: el primer clic decide tierra o
+  // mar con él y no debe quedarse esperando la descarga sin aviso.
+  void cargarTierra();
+
   map.on("load", () => {
     // Pirámides ráster de contexto (batimetría GEBCO, Sentinel-2, relieve
     // GLO-30 y VIIRS nocturno). Se declaran aquí porque el árbol de teselas
@@ -208,64 +277,69 @@ export function crearMapa(container: string | HTMLElement, sitios: SitioMapa[] =
     map.addSource("relieve_sombreado", { type: "raster", tiles: [pmtilesUrl("relieve_sombreado"), "./datos/gee/relieve_sombreado/{z}/{x}/{y}.png"], tileSize: 256, maxzoom: 12, attribution: "Copernicus DEM GLO-30" });
     map.addSource("viirs_nocturno", { type: "raster", tiles: [pmtilesUrl("viirs_nocturno"), "./datos/gee/viirs_nocturno/{z}/{x}/{y}.png"], tileSize: 256, maxzoom: 8, attribution: "VIIRS DNB 2023" });
 
-    // 1. Recurso undimotriz: malla mundial de J medido, no una función de
-    //    adorno. datos/oleaje/descargar_potencial_global.py la compone desde
-    //    el reanalisis de oleaje y guarda kW/m por punto de mar.
-    map.addSource("potencial_oleaje", {
+    // 1. Recurso de la tecnología activa como campo continuo en todo el mar:
+    //    datos/marino/campo_recurso_global.py estima ola, rango de marea y
+    //    corriente de pico entre las celdas de la malla global (IDW validado
+    //    dejando uno fuera) y deja una imagen Web Mercator por recurso, con las
+    //    mismas paradas de color que la leyenda. Van debajo de la tierra: el
+    //    contorno recorta la costa sin máscara aparte. Sólo una visible a la vez
+    //    (fijarTecnologiaActiva).
+    const ESQUINAS: [[number, number], [number, number], [number, number], [number, number]] = [
+      [-180, 85.0511287798066],
+      [180, 85.0511287798066],
+      [180, -85.0511287798066],
+      [-180, -85.0511287798066],
+    ];
+    for (const capa of ["campo_oleaje", "campo_rango", "campo_pico"]) {
+      map.addSource(capa, { type: "image", url: `./datos/marino/${capa}.png`, coordinates: ESQUINAS });
+      map.addLayer(
+        {
+          id: capa,
+          type: "raster",
+          source: capa,
+          layout: { visibility: "none" },
+          paint: { "raster-resampling": "linear", "raster-fade-duration": 0 },
+        },
+        "tierra"
+      );
+    }
+
+    // Al acercarse se marcan las celdas con medida: se ve dónde el color es
+    // dato y dónde es estimación. Mismo color que el campo.
+    map.addSource("celdas_campo", {
       type: "geojson",
-      data: "./datos/oleaje/potencial_oleaje_global.geojson",
-      attribution: "Open-Meteo Marine (ERA5-Ocean / MFWAM)",
+      data: { type: "FeatureCollection", features: [] },
+      attribution: "Open-Meteo Marine (ERA5-Ocean, MFWAM, Mercator SMOC)",
+    });
+    coleccionCeldas().then((d) => {
+      const s = map.getSource("celdas_campo") as maplibregl.GeoJSONSource | undefined;
+      s?.setData(d as never);
     });
 
-    map.addLayer({
-      id: "mapa_calor_oleaje",
-      type: "heatmap",
-      source: "potencial_oleaje",
-      maxzoom: 7,
-      paint: {
-        // El dominio de la rampa es el rango real del recurso mundial:
-        // 0 kW/m en el cinturón ecuatorial, ~80 kW/m en los cuarenta rugientes.
-        "heatmap-weight": ["interpolate", ["linear"], ["get", "oleaje_kw_m"], 0, 0, 80, 1],
-        "heatmap-intensity": ["interpolate", ["linear"], ["zoom"], 0, 1.1, 6, 2.2],
-        "heatmap-color": [
-          "interpolate",
-          ["linear"],
-          ["heatmap-density"],
-          0, "rgba(12, 74, 110, 0)",
-          0.25, "rgba(14, 116, 144, 0.55)",
-          0.5, "rgba(45, 212, 191, 0.65)",
-          0.75, "rgba(234, 179, 8, 0.75)",
-          1, "rgba(217, 70, 30, 0.85)",
-        ],
-        // La malla es de 8°, así que la separación entre puntos se duplica con
-        // cada nivel de zoom. El radio la sigue: por debajo de ~1,5 veces esa
-        // separación la mancha se lee como una cuadrícula de lunares.
-        "heatmap-radius": ["interpolate", ["exponential", 2], ["zoom"], 0, 22, 3, 176, 5, 300],
-        "heatmap-opacity": ["interpolate", ["linear"], ["zoom"], 5, 0.85, 7, 0],
-      },
-    });
-
-    // De cerca la mancha estorba: por encima de zoom 5 la malla se lee punto a
-    // punto, que es donde cada valor tiene fuente y celda.
-    map.addLayer({
-      id: "potencial_oleaje_puntos",
-      type: "circle",
-      source: "potencial_oleaje",
-      minzoom: 5,
-      paint: {
-        "circle-radius": ["interpolate", ["linear"], ["zoom"], 5, 3, 10, 7],
-        "circle-color": [
-          "interpolate", ["linear"], ["get", "oleaje_kw_m"],
-          0, css("--rampa-0", "oklch(0.50 0.09 215)"),
-          20, css("--rampa-1", "oklch(0.80 0.14 180)"),
-          45, css("--rampa-2", "oklch(0.80 0.16 90)"),
-          80, css("--rampa-3", "oklch(0.60 0.19 35)"),
-        ],
-        "circle-opacity": 0.75,
-        "circle-stroke-width": 0.5,
-        "circle-stroke-color": "rgba(255,255,255,0.55)",
-      },
-    });
+    const celdas = (id: string, campo: string, paradas: number[]) =>
+      map.addLayer({
+        id,
+        type: "circle",
+        source: "celdas_campo",
+        minzoom: 4,
+        filter: ["!=", ["get", campo], null],
+        layout: { visibility: "none" },
+        paint: {
+          "circle-radius": ["interpolate", ["linear"], ["zoom"], 4, 3, 8, 6],
+          "circle-color": [
+            "interpolate", ["linear"], ["get", campo],
+            paradas[0], css("--rampa-0", "oklch(0.55 0.085 155)"),
+            paradas[1], css("--rampa-1", "oklch(0.68 0.115 142)"),
+            paradas[2], css("--rampa-2", "oklch(0.80 0.15 120)"),
+            paradas[3], css("--rampa-3", "oklch(0.62 0.15 45)"),
+          ],
+          "circle-stroke-width": 1,
+          "circle-stroke-color": "rgba(255,255,255,0.8)",
+        },
+      } as never);
+    celdas("celdas_oleaje", "kw_m", [0, 20, 45, 80]);
+    celdas("dique_rango_puntos", "rango_m", [0.4, 1, 2, 3.5]);
+    celdas("turbina_puntos", "pico_ms", [0, 0.5, 1, 2]);
 
     // 2. Recurso mareal: los emplazamientos con marea medida o explotada.
     //    No hay malla mundial de mareas en el árbol, así que fuera de estos
@@ -285,72 +359,6 @@ export function crearMapa(container: string | HTMLElement, sitios: SitioMapa[] =
         "circle-color": "rgba(0,0,0,0)",
         "circle-stroke-width": 2,
         "circle-stroke-color": css("--rol-captado", "oklch(0.520 0.130 062)"),
-      },
-    });
-
-    // 2b. Potencial por tecnología activa: sólo una visible a la vez
-    // (fijarTecnologiaActiva). Undimotriz pinta densidad kW/m (la malla de
-    // arriba); dique pinta rango mareal m desde rango_mareal_esri.json local
-    // (FES2014/AVISO, fase 1, sin red); turbina pinta velocidad media m/s
-    // desde el resumen GLORYS local (pendiente de ingesta: declara pendiente
-    // donde no hay dato, sin inventar velocidades).
-    map.addSource("dique_rango", {
-      type: "geojson",
-      data: { type: "FeatureCollection", features: [] },
-      attribution: "FES2014 vía AVISO",
-    });
-    coleccionRangoMareal().then((d) => {
-      const s = map.getSource("dique_rango") as maplibregl.GeoJSONSource | undefined;
-      s?.setData(d as never);
-    });
-
-    map.addLayer({
-      id: "dique_rango_puntos",
-      type: "circle",
-      source: "dique_rango",
-      layout: { visibility: "none" },
-      paint: {
-        "circle-radius": ["interpolate", ["linear"], ["get", "rango_m"], 0.4, 4, 3.5, 11],
-        "circle-color": css("--conf-verificado", "oklch(0.578 0.117 166)"),
-        "circle-opacity": 0.8,
-        "circle-stroke-width": 1,
-        "circle-stroke-color": "rgba(255,255,255,0.7)",
-      },
-    });
-
-    map.addSource("turbina_corrientes", {
-      type: "geojson",
-      data: { type: "FeatureCollection", features: [] },
-      attribution: "GLORYS12 (pendiente de ingesta)",
-    });
-    coleccionCorrientes().then((d) => {
-      const s = map.getSource("turbina_corrientes") as maplibregl.GeoJSONSource | undefined;
-      s?.setData(d as never);
-    });
-
-    // Sin velocidad medida la turbina no tiene cifra: anillo pendiente con
-    // núcleo tenue (●◐○ adaptado: el estado va en color y en relleno).
-    map.addLayer({
-      id: "turbina_puntos",
-      type: "circle",
-      source: "turbina_corrientes",
-      layout: { visibility: "none" },
-      paint: {
-        "circle-radius": 7,
-        "circle-color": "rgba(0,0,0,0)",
-        "circle-stroke-width": 2,
-        "circle-stroke-color": css("--conf-pendiente", "oklch(0.494 0.159 037)"),
-      },
-    });
-    map.addLayer({
-      id: "turbina_simbolo",
-      type: "circle",
-      source: "turbina_corrientes",
-      layout: { visibility: "none" },
-      paint: {
-        "circle-radius": 2.5,
-        "circle-color": css("--conf-pendiente", "oklch(0.494 0.159 037)"),
-        "circle-opacity": ["match", ["get", "estado"], "verificado", 1, 0.15],
       },
     });
 
@@ -500,29 +508,6 @@ export function crearMapa(container: string | HTMLElement, sitios: SitioMapa[] =
     popup.remove();
   });
 
-  // La malla de recurso también se consulta: cada punto trae su Hm0, su Te y
-  // el J que sale de ellos, con estado inferido porque viene de reanálisis.
-  map.on("mousemove", "potencial_oleaje_puntos", (e) => {
-    if (!e.features?.[0]) return;
-    map.getCanvas().style.cursor = "crosshair";
-    const p = e.features[0].properties as { oleaje_kw_m?: number; hm0_m?: number; te_s?: number };
-    popup
-      .setLngLat(e.lngLat)
-      .setHTML(
-        `<div class="popup-cuerpo"><strong>Malla de recurso</strong>` +
-          fila("valor", `${p.oleaje_kw_m ?? "—"} kW/m`) +
-          fila("Hm0 / Te", `${p.hm0_m ?? "—"} m · ${p.te_s ?? "—"} s`) +
-          fila("fuente", "reanálisis de oleaje") +
-          fila("estado", "inferido") +
-          `</div>`
-      )
-      .addTo(map);
-  });
-  map.on("mouseleave", "potencial_oleaje_puntos", () => {
-    map.getCanvas().style.cursor = "";
-    popup.remove();
-  });
-
   map.on("mousemove", "mareas_puntos", (e) => {
     if (!e.features?.[0]) return;
     map.getCanvas().style.cursor = "pointer";
@@ -546,48 +531,53 @@ export function crearMapa(container: string | HTMLElement, sitios: SitioMapa[] =
     popup.remove();
   });
 
-  // Dique: rango mareal verificado en m, con su fuente FES2014/AVISO.
-  map.on("mousemove", "dique_rango_puntos", (e) => {
-    if (!e.features?.[0]) return;
-    map.getCanvas().style.cursor = "pointer";
-    const p = e.features[0].properties as { nombre?: string; rango_m?: number; fuente?: string; estado?: string };
-    popup
-      .setLngLat(e.lngLat)
-      .setHTML(
-        `<div class="popup-cuerpo"><strong>${p.nombre ?? "Punto de rango mareal"}</strong>` +
-          fila("valor", `${p.rango_m ?? "—"} m`) +
-          fila("fuente", p.fuente ?? "—") +
-          fila("estado", p.estado ?? "verificado") +
-          `</div>`
-      )
-      .addTo(map);
+  // Lectura del campo bajo el cursor: la misma estimación que dará la ficha
+  // al pulsar. Sobre tierra, sobre un marcador o fuera del campo, nada.
+  const CAPAS_MARCADOR = ["emplazamientos", "plantas_operativas", "plantas_retiradas", "plantas_retiradas_nucleo"];
+  const LECTURA: Record<TecnologiaActiva, { titulo: string; clave: "kw_m" | "rango_m" | "pico_ms"; unidad: string; dec: number }> = {
+    undimotriz: { titulo: "Potencia del oleaje", clave: "kw_m", unidad: "kW/m", dec: 1 },
+    dique: { titulo: "Rango de marea", clave: "rango_m", unidad: "m", dec: 1 },
+    turbina: { titulo: "Corriente de pico", clave: "pico_ms", unidad: "m/s", dec: 1 },
+  };
+  let cuadroPendiente = 0;
+  map.on("mousemove", (e) => {
+    if (cuadroPendiente) return;
+    cuadroPendiente = requestAnimationFrame(() => {
+      cuadroPendiente = 0;
+      const capas = CAPAS_MARCADOR.filter((id) => map.getLayer(id));
+      if (capas.length && map.queryRenderedFeatures(e.point, { layers: capas }).length) return;
+      if (map.getLayer("tierra") && map.queryRenderedFeatures(e.point, { layers: ["tierra"] }).length) {
+        popup.remove();
+        return;
+      }
+      const { lng, lat } = e.lngLat.wrap();
+      const lectura = LECTURA[tecnologiaMapa];
+      const v = estimarEnCursor(lng, lat)?.[lectura.clave];
+      if (v == null) {
+        popup.remove();
+        return;
+      }
+      const cifra = v.toFixed(lectura.dec).replace(".", ",");
+      // El dique solo se acepta cerca de costa: el cursor no promete un clic
+      // que luego se rechaza.
+      let accion = "pulsa para simular aquí";
+      if (tecnologiaMapa === "dique" && costaLista) {
+        let min = Infinity;
+        for (const [x, y] of costaLista) min = Math.min(min, distanciaKm(lng, lat, x, y));
+        if (min > DISTANCIA_MAX_DIQUE_COSTA_KM) accion = `un dique necesita costa a menos de ${DISTANCIA_MAX_DIQUE_COSTA_KM} km`;
+      }
+      popup
+        .setLngLat(e.lngLat)
+        .setHTML(
+          `<div class="popup-cuerpo"><strong>${lectura.titulo}</strong>` +
+            fila("estimado", `${cifra} ${lectura.unidad}`) +
+            fila("", accion) +
+            `</div>`
+        )
+        .addTo(map);
+    });
   });
-  map.on("mouseleave", "dique_rango_puntos", () => {
-    map.getCanvas().style.cursor = "";
-    popup.remove();
-  });
-
-  // Turbina: velocidad media en m/s; hoy la ingesta GLORYS está pendiente y el
-  // punto lo dice en vez de inventar una cifra.
-  map.on("mousemove", "turbina_puntos", (e) => {
-    if (!e.features?.[0]) return;
-    map.getCanvas().style.cursor = "pointer";
-    const p = e.features[0].properties as { velocidad_ms?: number | null; fuente?: string; estado?: string };
-    popup
-      .setLngLat(e.lngLat)
-      .setHTML(
-        `<div class="popup-cuerpo"><strong>Punto de corriente</strong>` +
-          fila("valor", p.velocidad_ms != null ? `${p.velocidad_ms} m/s` : "pendiente — sin dato") +
-          fila("fuente", p.fuente ?? "—") +
-          fila("estado", p.estado ?? "pendiente") +
-          `</div>`
-      )
-      .addTo(map);
-  });
-  map.on("mouseleave", "turbina_puntos", () => {
-    map.getCanvas().style.cursor = "";
-    popup.remove();
-  });
+  map.on("mouseout", () => popup.remove());
 
   // Plantas reales: cada marcador resume potencia instalada, año y estado, y
   // cita su fuente verificable. El clic abre la ficha en la vista.
@@ -650,22 +640,22 @@ export function crearMapa(container: string | HTMLElement, sitios: SitioMapa[] =
     )
       return;
 
-    const { lng, lat } = e.lngLat;
-    if (map.queryRenderedFeatures(e.point, { layers: ["tierra"] }).length > 0) {
-      map.fire("punto_en_tierra" as never, { lon: lng, lat } as never);
-      return;
-    }
-    if (tecnologiaMapa === "dique") {
-      void distanciaCostaKm(lng, lat).then((d) => {
+    // wrap(): tras dar la vuelta al mundo arrastrando, la longitud sale de
+    // ±180° y ni la malla ni el contorno la reconocerían.
+    const { lng, lat } = e.lngLat.wrap();
+    const enTierra = () => map.fire("punto_en_tierra" as never, { lon: lng, lat } as never);
+    if (map.queryRenderedFeatures(e.point, { layers: ["tierra"] }).length > 0) return enTierra();
+    void puntoEnTierra(lng, lat).then(async (tierra) => {
+      if (tierra) return enTierra();
+      if (tecnologiaMapa === "dique") {
+        const d = await distanciaCostaKm(lng, lat);
         if (d > DISTANCIA_MAX_DIQUE_COSTA_KM) {
           map.fire("dique_rechazado" as never, { lon: lng, lat, distancia_km: d } as never);
-        } else {
-          map.fire("coordenada_seleccionada" as never, { lon: lng, lat } as never);
+          return;
         }
-      });
-      return;
-    }
-    map.fire("coordenada_seleccionada" as never, { lon: lng, lat } as never);
+      }
+      map.fire("coordenada_seleccionada" as never, { lon: lng, lat } as never);
+    });
   });
 
   // Mapa no recalcula: ninguna acción dispara el cálculo
