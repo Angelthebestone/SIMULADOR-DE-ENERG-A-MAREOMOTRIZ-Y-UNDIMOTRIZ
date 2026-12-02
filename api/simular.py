@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
@@ -31,6 +32,17 @@ except OSError:
 
 from app.carcasa import api_simular  # noqa: E402
 
+# El cálculo es determinista: los mismos parámetros dan el mismo contrato. Una
+# instancia caliente de la función guarda los últimos cuerpos ya codificados y
+# los devuelve sin volver a integrar ni serializar (mover un mando y volver,
+# o varios alumnos con el mismo sitio de arranque).
+_CACHE: OrderedDict[str, bytes] = OrderedDict()
+_CACHE_MAX = 256
+
+
+def _clave(params: dict) -> str:
+    return json.dumps(params, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
 
 def _a_json(payload: object) -> bytes:
     # `allow_nan=False`: NaN/Infinity no son JSON válido y JSON.parse los rechaza.
@@ -40,11 +52,14 @@ def _a_json(payload: object) -> bytes:
 
 class handler(BaseHTTPRequestHandler):
     def _responder(self, codigo: int, payload: object) -> None:
-        cuerpo = _a_json(payload)
+        self._enviar(codigo, _a_json(payload))
+
+    def _enviar(self, codigo: int, cuerpo: bytes, cache: str = "MISS") -> None:
         self.send_response(codigo)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(cuerpo)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Cache", cache)
         self.end_headers()
         self.wfile.write(cuerpo)
 
@@ -60,13 +75,27 @@ class handler(BaseHTTPRequestHandler):
             self._responder(400, {"error": "cuerpo JSON inválido"})
             return
 
+        params = params if isinstance(params, dict) else {}
+        clave = _clave(params)
+        cuerpo = _CACHE.get(clave)
+        if cuerpo is not None:
+            _CACHE.move_to_end(clave)
+            self._enviar(200, cuerpo, cache="HIT")
+            return
+
         try:
-            contrato = api_simular(params if isinstance(params, dict) else {})
+            contrato = api_simular(params)
         except Exception as exc:  # noqa: BLE001
             self._responder(500, {"error": f"fallo al calcular: {exc}"})
             return
 
         try:
-            self._responder(200, contrato)
+            cuerpo = _a_json(contrato)
         except ValueError as exc:  # allow_nan=False
             self._responder(500, {"error": f"contrato con valores no finitos: {exc}"})
+            return
+        if not contrato.get("error") and not contrato.get("cancelado"):
+            _CACHE[clave] = cuerpo
+            if len(_CACHE) > _CACHE_MAX:
+                _CACHE.popitem(last=False)
+        self._enviar(200, cuerpo)

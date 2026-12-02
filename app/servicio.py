@@ -412,7 +412,14 @@ def simular(
     params: Parametros,
     progreso: Callable[[int], None] | None = None,
     cancelado: threading.Event | None = None,
+    con_extras: bool = True,
 ) -> dict[str, Any]:
+    """Resuelve una condicion de mar.
+
+    `con_extras=False` omite los extras (contrato completo, panel de sitio,
+    barridos del absorbedor): la API web los descarta y solo serializa el
+    resultado, asi que calcularlos alli era trabajo tirado en cada peticion.
+    """
     prog = progreso or (lambda _v: None)
     cancel = cancelado or threading.Event()
     params, avisos = _acotar(params)
@@ -445,6 +452,9 @@ def simular(
     # todo, la matriz. Se comprueba en cada frontera de fase.
     if cancel.is_set():
         return _abandonado(params, avisos)
+    if not con_extras:
+        prog(100)
+        return {"resultado": resultado, "extras": {"avisos_entrada": avisos, "sitio": sitio}}
     extras = _extras(params, resultado)
     extras["avisos_entrada"] = avisos
     extras["sitio"] = sitio

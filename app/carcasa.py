@@ -81,7 +81,8 @@ def api_simular(parametros: dict[str, Any]) -> dict[str, Any]:
     def _progreso(v: int) -> None:
         _notificar_progreso(v)
 
-    salida = simular(params, progreso=_progreso, cancelado=_CANCELACION)
+    # El contrato solo lleva el resultado: los extras no viajan al frontend.
+    salida = simular(params, progreso=_progreso, cancelado=_CANCELACION, con_extras=False)
     resultado = salida.get("resultado")
     cancelado = bool(_CANCELACION.is_set() or salida.get("extras", {}).get("estado") == "cancelado")
     error = None
