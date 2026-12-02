@@ -228,8 +228,10 @@ export class MarRealista {
       alpha: false,
       powerPreference: "high-performance",
     });
-    // Tope de ~1,1 Mpx dibujados: por encima el fondo no gana nitidez visible.
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.5, Math.sqrt(1.1e6 / (ancho * alto)));
+    // Tope de ~0,5 Mpx dibujados: es un fondo en movimiento bajo la interfaz y
+    // por encima no gana nitidez visible. En una Radeon 610M el fotograma pasa
+    // de 14 ms de GPU (1920×1200 con MSAA) a unos 2 ms.
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5, Math.sqrt(0.5e6 / (ancho * alto)));
     this.dprBase = Math.max(0.5, dpr);
     this.renderer.setPixelRatio(this.dprBase);
     this.renderer.setSize(ancho, alto);
