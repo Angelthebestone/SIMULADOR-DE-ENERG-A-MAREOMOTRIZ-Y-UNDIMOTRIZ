@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import numpy as np
-from scipy.integrate import solve_ivp
+from scipy.integrate import odeint, solve_ivp
 
 
 def integrar_adaptativo(
@@ -15,6 +15,23 @@ def integrar_adaptativo(
     atol: float = 1e-8,
     method: str = "RK45",
 ) -> tuple[np.ndarray, np.ndarray]:
+    if method == "odeint":
+        # LSODA de ODEPACK: el bucle de pasos corre en Fortran y solo la
+        # derivada vuelve a Python. Misma rtol/atol que el resto; devuelve la
+        # solucion directamente en t_eval (obligatorio en este modo).
+        if t_eval is None:
+            raise ValueError("method='odeint' necesita t_eval")
+        y, info = odeint(
+            lambda y, t: fun(t, y),
+            np.asarray(y0, dtype=float),
+            t_eval,
+            rtol=rtol,
+            atol=atol,
+            full_output=True,
+        )
+        if not str(info.get("message", "")).startswith("Integration successful"):
+            raise RuntimeError(f"integrador fallo: {info.get('message')}")
+        return t_eval, y.T
     sol = solve_ivp(
         fun,
         t_span,

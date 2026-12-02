@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, TypedDict
 
@@ -54,9 +55,61 @@ class ContratoDataclass:
     cancelado: bool = False
 
 
-def _tamano_bytes(payload: dict[str, Any]) -> int:
-    """Tamaño json en bytes."""
-    return len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+# Una serie de la animacion tiene miles de floats; codificarla es casi todo el
+# coste de medir el contrato, y la misma lista se medía hasta siete veces por
+# peticion (resultado, contrato, bucle de techo). Las listas largas se
+# codifican una vez por objeto y se suman: el numero es identico al de
+# `json.dumps` del payload entero.
+_LISTA_LARGA = 64
+
+# Texto JSON de las ultimas listas largas codificadas. La funcion web
+# (`api/simular.py`) lo reutiliza al escribir la respuesta en lugar de volver
+# a codificar las mismas series. Guarda la lista para no confundir un `id`
+# reutilizado; `finito` dice si el texto vale con `allow_nan=False`.
+_TEXTO_LISTAS: OrderedDict[int, tuple[list[Any], str, bool]] = OrderedDict()
+_TEXTO_LISTAS_MAX = 16
+
+
+def texto_json_lista(lista: list[Any]) -> tuple[str, bool]:
+    """`json.dumps(lista)` memorizado: (texto, todos los numeros son finitos)."""
+    visto = _TEXTO_LISTAS.get(id(lista))
+    if visto is not None and visto[0] is lista:
+        return visto[1], visto[2]
+    try:
+        texto, finito = json.dumps(lista, ensure_ascii=False, allow_nan=False), True
+    except ValueError:
+        texto, finito = json.dumps(lista, ensure_ascii=False), False
+    _TEXTO_LISTAS[id(lista)] = (lista, texto, finito)
+    while len(_TEXTO_LISTAS) > _TEXTO_LISTAS_MAX:
+        _TEXTO_LISTAS.popitem(last=False)
+    return texto, finito
+
+
+def _tamano_bytes(
+    payload: dict[str, Any], cache: dict[int, tuple[list[Any], int]] | None = None
+) -> int:
+    """Tamaño json en bytes (exacto, sin recodificar las series ya medidas)."""
+    memo: dict[int, tuple[list[Any], int]] = {} if cache is None else cache
+    extra = 0
+
+    def sustituir(valor: Any) -> Any:
+        nonlocal extra
+        if isinstance(valor, dict):
+            return {k: sustituir(v) for k, v in valor.items()}
+        if isinstance(valor, list) and len(valor) >= _LISTA_LARGA:
+            visto = memo.get(id(valor))
+            if visto is None or visto[0] is not valor:
+                # `json.dumps(lista)` suelta da el mismo texto que dentro del
+                # payload, sea numerica o no: la suma es exacta.
+                visto = (valor, len(texto_json_lista(valor)[0].encode("utf-8")))
+                memo[id(valor)] = visto
+            # La lista se mide aparte; en su sitio queda un `0` (1 byte).
+            extra += visto[1] - 1
+            return 0
+        return valor
+
+    resto = json.dumps(sustituir(payload), ensure_ascii=False).encode("utf-8")
+    return len(resto) + extra
 
 
 def _es_lista_numerica(valor: Any) -> bool:
@@ -110,9 +163,12 @@ def _reducir(codificadas: dict[str, Any], metas: dict[str, Any]) -> None:
                 metas[clave] = {**metas[clave], "forma": [len(codificadas[clave])]}
 
 
-def _truncar_si_excede(payload: dict[str, Any]) -> dict[str, Any]:
+def _truncar_si_excede(
+    payload: dict[str, Any], cache: dict[int, tuple[list[Any], int]] | None = None
+) -> dict[str, Any]:
     """Trunca series si excede techo, con aviso sin romper."""
-    if _tamano_bytes(payload) <= techo_bytes:
+    cache = {} if cache is None else cache
+    if _tamano_bytes(payload, cache) <= techo_bytes:
         return payload
     series = payload.get("series", {})
     if not isinstance(series, dict) or not series:
@@ -120,7 +176,7 @@ def _truncar_si_excede(payload: dict[str, Any]) -> dict[str, Any]:
     codificadas = dict(series)
     metas = dict(payload.get("series_meta", {}))
     for _ in range(10):
-        if _tamano_bytes({**payload, "series": codificadas}) <= techo_bytes:
+        if _tamano_bytes({**payload, "series": codificadas}, cache) <= techo_bytes:
             break
         _reducir(codificadas, metas)
         if all(isinstance(v, list) and len(v) <= 2 for v in codificadas.values()):
@@ -137,8 +193,11 @@ def _filtrar_series_contrato(series: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in series.items() if k in ("t_s", "z_m")}
 
 
-def serializar_resultado(resultado: Any) -> dict[str, Any]:
+def serializar_resultado(
+    resultado: Any, _cache: dict[int, tuple[list[Any], int]] | None = None
+) -> dict[str, Any]:
     """Serializa Resultado con series codificadas y techo."""
+    cache = {} if _cache is None else _cache
     base = resultado.to_dict()
     series_raw = base.pop("series", {})
     if not isinstance(series_raw, dict):
@@ -153,8 +212,8 @@ def serializar_resultado(resultado: Any) -> dict[str, Any]:
         "series_codificacion": SERIES_CODIFICACION,
         "techo_bytes": techo_bytes,
     }
-    payload = _truncar_si_excede(payload)
-    payload["payload_bytes"] = _tamano_bytes(payload)
+    payload = _truncar_si_excede(payload, cache)
+    payload["payload_bytes"] = _tamano_bytes(payload, cache)
     return payload
 
 
@@ -232,7 +291,8 @@ def serializar_contrato(
         from app.formulas import formulas_desde_resultado
 
         formulas = formulas_desde_resultado(resultado)  # type: ignore[assignment]
-    payload_res = serializar_resultado(resultado)
+    cache: dict[int, tuple[list[Any], int]] = {}
+    payload_res = serializar_resultado(resultado, cache)
     params_dict = _params_a_dict(parametros)
     contrato: dict[str, Any] = {
         "parametros": params_dict,
@@ -244,13 +304,13 @@ def serializar_contrato(
         "error": error,
         "cancelado": bool(cancelado),
     }
-    contrato["payload_bytes"] = _tamano_bytes(contrato)
+    contrato["payload_bytes"] = _tamano_bytes(contrato, cache)
     if contrato["payload_bytes"] > techo_bytes:
         cod = dict(contrato.get("series", {}))
         metas = dict(contrato.get("series_meta", {}))
         if isinstance(cod, dict) and cod:
             for _ in range(10):
-                if _tamano_bytes(contrato) <= techo_bytes:
+                if _tamano_bytes(contrato, cache) <= techo_bytes:
                     break
                 _reducir(cod, metas)
                 contrato["series"] = cod
@@ -258,12 +318,12 @@ def serializar_contrato(
                 if isinstance(contrato["resultado"], dict):
                     contrato["resultado"]["series"] = cod
                     contrato["resultado"]["series_meta"] = metas
-                    contrato["resultado"]["payload_bytes"] = _tamano_bytes(contrato["resultado"])
+                    contrato["resultado"]["payload_bytes"] = _tamano_bytes(contrato["resultado"], cache)
                     contrato["resultado"]["truncado"] = True
                     contrato["resultado"]["aviso"] = "series truncadas por techo 200k"
                 if all(isinstance(v, list) and len(v) <= 2 for v in cod.values()):
                     break
-            contrato["payload_bytes"] = _tamano_bytes(contrato)
+            contrato["payload_bytes"] = _tamano_bytes(contrato, cache)
             contrato["truncado"] = True
             contrato["aviso"] = "series truncadas por techo 200k"
     return contrato

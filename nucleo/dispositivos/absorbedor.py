@@ -96,10 +96,10 @@ def _potencia_por_integracion(
     n_eval = 4000
     t_eval = np.linspace(t_span[0], t_span[1], n_eval)
     y0 = np.array([0.0, 0.0])
-    # DOP853 (orden 8) cumple la misma rtol/atol 1e-8 con ~2,5 veces menos
-    # evaluaciones que RK45 en este oscilador lineal forzado: la potencia media
-    # coincide con la de RK45 por debajo de 1e-7 relativo.
-    _, y = integrar_adaptativo(fun, t_span, y0, t_eval=t_eval, method="DOP853")
+    # LSODA en Fortran (odeint) con la misma rtol/atol 1e-8: ~30 veces mas
+    # rapido que RK45 en solve_ivp, cuyo bucle de pasos es Python. La potencia
+    # media coincide con la de RK45 por debajo de 3e-7 relativo.
+    _, y = integrar_adaptativo(fun, t_span, y0, t_eval=t_eval, method="odeint")
     v_serie = y[1, :]
     z_serie = y[0, :]
     # descartar transitorio: promediar ultimos 10 periodos
@@ -108,7 +108,7 @@ def _potencia_por_integracion(
     v_est = v_serie[-n_ult:]
     p_inst = b_pto * v_est * v_est
     p_media = float(np.mean(p_inst))
-    fe_desc = f"Fe cos(wt) amp {fe_amp:.0f} N — solve_ivp DOP853 20Te"
+    fe_desc = f"Fe cos(wt) amp {fe_amp:.0f} N — LSODA (odeint) 20Te"
     return p_media, z_serie, v_serie, fe_amp, fe_desc
 
 

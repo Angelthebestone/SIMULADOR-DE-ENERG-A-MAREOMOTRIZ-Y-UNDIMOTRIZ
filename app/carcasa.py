@@ -81,8 +81,13 @@ def api_simular(parametros: dict[str, Any]) -> dict[str, Any]:
     def _progreso(v: int) -> None:
         _notificar_progreso(v)
 
-    # El contrato solo lleva el resultado: los extras no viajan al frontend.
-    salida = simular(params, progreso=_progreso, cancelado=_CANCELACION, con_extras=False)
+    # El contrato solo lleva el resultado: en una peticion normal los extras
+    # (panel de sitio, barridos) no viajan al frontend y no se calculan. La
+    # corrida `completo` conserva la matriz de AEP, su progreso y su
+    # cancelacion, como antes.
+    salida = simular(
+        params, progreso=_progreso, cancelado=_CANCELACION, con_extras=bool(params.completo)
+    )
     resultado = salida.get("resultado")
     cancelado = bool(_CANCELACION.is_set() or salida.get("extras", {}).get("estado") == "cancelado")
     error = None

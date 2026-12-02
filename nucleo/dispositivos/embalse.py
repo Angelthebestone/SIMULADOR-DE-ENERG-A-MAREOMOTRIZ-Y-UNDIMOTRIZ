@@ -90,9 +90,15 @@ def _integrar_modo(
     modo: str,
 ) -> dict[str, object]:
     n = len(tiempo_s)
-    nivel_emb = np.zeros(n, dtype=float)
-    potencia = np.zeros(n, dtype=float)
-    caudal = np.zeros(n, dtype=float)
+    # El bucle trabaja sobre listas de float: indexar un ndarray elemento a
+    # elemento crea un escalar numpy en cada acceso y era casi todo el coste.
+    # La aritmetica es la misma (IEEE double); al salir se vuelve a ndarray.
+    nivel_mar_arr = nivel_mar
+    tiempo_l = np.asarray(tiempo_s, dtype=float).tolist()
+    nivel_mar = np.asarray(nivel_mar, dtype=float).tolist()  # type: ignore[assignment]
+    nivel_emb = [0.0] * n  # type: ignore[assignment]
+    potencia = [0.0] * n  # type: ignore[assignment]
+    caudal = [0.0] * n  # type: ignore[assignment]
     nivel_emb[0] = float(nivel_mar[0])
     energia_bombeo_j = 0.0
     q_max = float(cfg.q_max_m3s)
@@ -101,17 +107,32 @@ def _integrar_modo(
     q_bomb = float(cfg.q_bombeo_m3s)
     eta_b = float(cfg.eta_bombeo)
     area_base = float(cfg.area_m2)
+    # Lo que no cambia entre pasos se resuelve una vez: sin curva area-nivel
+    # el area es constante, y la regla de estado depende solo del modo (misma
+    # tabla que `_decidir_estado`).
+    a_fija = max(_area_h(0.0, area_base, None), 1e3) if curva is None else None
+    regla_estado = _REGLAS_ESTADO.get(modo)
 
     for i in range(1, n):
-        dt = float(tiempo_s[i] - tiempo_s[i - 1])
+        # Las listas ya son float de Python: sin conversiones en cada paso.
+        dt = tiempo_l[i] - tiempo_l[i - 1]
         if dt <= 0:
             dt = 900.0
-        h_prev = abs(float(nivel_mar[i - 1] - nivel_emb[i - 1]))
-        rising = float(nivel_mar[i]) > float(nivel_mar[i - 1])
-        a_eff = _area_h(float(nivel_emb[i - 1]), area_base, curva)
-        a_eff = max(a_eff, 1e3)
+        mar_i = nivel_mar[i]
+        mar_prev = nivel_mar[i - 1]
+        emb_prev = nivel_emb[i - 1]
+        h_prev = abs(mar_prev - emb_prev)
+        rising = mar_i > mar_prev
+        if a_fija is not None:
+            a_eff = a_fija
+        else:
+            a_eff = max(_area_h(emb_prev, area_base, curva), 1e3)
 
-        estado = _decidir_estado(modo, rising, h_prev, nivel_mar[i], nivel_emb[i - 1], h_min)
+        estado = (
+            regla_estado(rising, h_prev, mar_i, emb_prev, h_min)
+            if regla_estado is not None
+            else "retencion"
+        )
 
         if estado == "generacion":
             _paso_generacion(
@@ -124,10 +145,14 @@ def _integrar_modo(
         elif estado == "compuertas":
             _paso_compuertas(i, nivel_mar, nivel_emb, caudal, potencia, dt, a_eff)
         else:
-            nivel_emb[i] = float(nivel_emb[i - 1])
+            nivel_emb[i] = emb_prev
             caudal[i] = 0.0
             potencia[i] = 0.0
 
+    nivel_emb = np.asarray(nivel_emb, dtype=float)  # type: ignore[assignment]
+    potencia = np.asarray(potencia, dtype=float)  # type: ignore[assignment]
+    caudal = np.asarray(caudal, dtype=float)  # type: ignore[assignment]
+    nivel_mar = nivel_mar_arr
     energia_j = float(np.trapezoid(potencia, tiempo_s))
     duracion_s = float(tiempo_s[-1] - tiempo_s[0]) if n > 1 else 0.0
     dt_arr = np.diff(tiempo_s, prepend=tiempo_s[0])
@@ -176,7 +201,10 @@ def _paso_generacion(
     q_max: float,
     eta: float,
 ) -> None:
-    h_cur = abs(float(nivel_mar[i] - nivel_emb[i - 1]))
+    # nivel_mar/nivel_emb llegan como listas de float (ver _integrar_modo).
+    mar_i = nivel_mar[i]
+    emb_prev = nivel_emb[i - 1]
+    h_cur = abs(mar_i - emb_prev)
     q_mag = _caudal_turbina(h_cur, q_max)
     if modo == "llenado":
         dh = q_mag * dt / a_eff
@@ -192,16 +220,16 @@ def _paso_generacion(
             i, nivel_mar, nivel_emb, caudal, potencia, h_cur, q_mag, dt, a_eff, rho, g, eta
         )
         return
-    if float(nivel_emb[i - 1]) <= float(nivel_mar[i]):
-        nivel_emb[i] = float(nivel_emb[i - 1])
+    if emb_prev <= mar_i:
+        nivel_emb[i] = emb_prev
         caudal[i] = 0.0
         potencia[i] = 0.0
         return
     dh = -q_mag * dt / a_eff
-    if nivel_emb[i - 1] + dh < float(nivel_mar[i]):
-        dh = float(nivel_mar[i]) - float(nivel_emb[i - 1])
+    if emb_prev + dh < mar_i:
+        dh = mar_i - emb_prev
         q_mag = abs(dh * a_eff / dt) if dt > 0 else 0.0
-    nivel_emb[i] = float(nivel_emb[i - 1] + dh)
+    nivel_emb[i] = emb_prev + dh
     # Vaciado: el agua sale, dh < 0. El caudal lleva el mismo signo que dh —
     # convenio unico en todo el modulo, el que exige el balance A*dh = int Q dt.
     caudal[i] = float(-q_mag)
@@ -272,9 +300,10 @@ def _paso_compuertas(
     dt: float,
     a_eff: float,
 ) -> None:
-    dh = float(nivel_mar[i] - nivel_emb[i - 1])
-    nivel_emb[i] = float(nivel_mar[i])
-    caudal[i] = float(dh * a_eff / dt) if dt > 0 else 0.0
+    mar_i = nivel_mar[i]
+    dh = mar_i - nivel_emb[i - 1]
+    nivel_emb[i] = mar_i
+    caudal[i] = dh * a_eff / dt if dt > 0 else 0.0
     potencia[i] = 0.0
 
 
@@ -333,6 +362,17 @@ def _estado_bombeo(
     if rising:
         return "compuertas"
     return "retencion"
+
+
+
+# Misma correspondencia modo -> regla que `_decidir_estado`, para no repetir la
+# comparacion de cadenas en cada paso del bucle.
+_REGLAS_ESTADO: dict[str, Callable[[bool, float, float, float, float], str]] = {
+    "vaciado": _estado_vaciado,
+    "llenado": _estado_llenado,
+    "bidireccional": _estado_bidireccional,
+    "bombeo": _estado_bombeo,
+}
 
 
 class EmbalseMareal(DispositivoBase):

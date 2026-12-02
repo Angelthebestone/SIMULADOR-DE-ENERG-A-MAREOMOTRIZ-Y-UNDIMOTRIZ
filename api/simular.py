@@ -31,6 +31,7 @@ except OSError:
     pass
 
 from app.carcasa import api_simular  # noqa: E402
+from app.contrato import texto_json_lista  # noqa: E402
 
 # El cálculo es determinista: los mismos parámetros dan el mismo contrato. Una
 # instancia caliente de la función guarda los últimos cuerpos ya codificados y
@@ -44,10 +45,36 @@ def _clave(params: dict) -> str:
     return json.dumps(params, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
 
 
+_LISTA_LARGA = 64
+
+
 def _a_json(payload: object) -> bytes:
     # `allow_nan=False`: NaN/Infinity no son JSON válido y JSON.parse los rechaza.
     # Si el contrato trae alguno es un fallo del cálculo, no algo que ocultar.
-    return json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    #
+    # Las series van dos veces en el contrato (`series` y `resultado.series`
+    # son la misma lista): cada lista larga se codifica una vez y se inserta en
+    # su sitio. El texto es idéntico al de `json.dumps` del contrato entero.
+    trozos: dict[str, str] = {}
+
+    def sustituir(valor: object) -> object:
+        if isinstance(valor, dict):
+            return {k: sustituir(v) for k, v in valor.items()}
+        if isinstance(valor, list) and len(valor) >= _LISTA_LARGA:
+            marca = f"\u0000serie{id(valor)}\u0000"
+            if marca not in trozos:
+                # Casi siempre ya la codificó `app.contrato` al medir el payload.
+                texto, finito = texto_json_lista(valor)
+                if not finito:
+                    raise ValueError("Out of range float values are not JSON compliant")
+                trozos[marca] = texto
+            return marca
+        return valor
+
+    texto = json.dumps(sustituir(payload), ensure_ascii=False, allow_nan=False)
+    for marca, serie in trozos.items():
+        texto = texto.replace(json.dumps(marca, ensure_ascii=False), serie)
+    return texto.encode("utf-8")
 
 
 class handler(BaseHTTPRequestHandler):
