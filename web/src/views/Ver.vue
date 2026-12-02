@@ -282,6 +282,9 @@ async function cambiarMotor(destino: "motor-3d" | "motor-2d") {
       if (canvasRef.value) canvasRef.value.style.visibility = "hidden";
       if (contenedor3D.value) contenedor3D.value.style.visibility = "visible";
     } catch {
+      // Sin esto la promesa rechazada quedaba guardada y el 3D no volvía a
+      // intentarse en toda la sesión tras un fallo de red puntual.
+      modulo3D = null;
       motor3d = null;
       motorActivo.value = "motor-2d";
       cambiarMotor2D();

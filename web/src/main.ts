@@ -27,6 +27,22 @@ import {
   SITIO_INICIAL,
 } from './flujo/estado'
 
+// Cada deploy cambia el nombre de los chunks diferidos (Three, el mapa, el
+// mar). Una pestaña abierta antes del deploy pide los nombres viejos, que ya
+// dan 404: el 3D se quedaba en 2D y el mapa no aparecía, sin aviso. Vite lo
+// señala con `vite:preloadError`; se recarga una vez para traer el index
+// nuevo. La marca evita un bucle si el chunk faltara de verdad.
+window.addEventListener('vite:preloadError', () => {
+  const MARCA = 'recarga-por-chunk-viejo'
+  try {
+    if (Date.now() - Number(sessionStorage.getItem(MARCA) || 0) < 30_000) return
+    sessionStorage.setItem(MARCA, String(Date.now()))
+  } catch {
+    return
+  }
+  location.reload()
+})
+
 const CITA = `SIMULADOR DE ENERGÍA MARINA — RECURSO, CAPTURA Y COSTES
 Recurso de oleaje: ERA5-Ocean vía Open-Meteo Marine (MFWAM) · Marea y corriente: Mercator SMOC vía Open-Meteo, FES2014 (Esri) y estaciones IOC
 Plantas reales: Wikipedia, EMEC, Tethys (PNNL) y K-water · Captura: Falnes (2002), Babarit et al. (2012)
