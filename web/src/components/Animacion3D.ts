@@ -101,6 +101,12 @@ export class Animacion3D {
   private ventanasHolgadas = 0;
   private escalaAntesDeSubir = 0;
   private vetoSubidaHasta = 0;
+  /** Intervalo entre fotogramas que no baja aunque se renderice menos: lo fija
+   *  el navegador (ahorro de energía de Chrome a 30 fps, pantalla de 30 Hz),
+   *  no la GPU. 0 mientras no se haya detectado. */
+  private techoMs = 0;
+  /** Última bajada de resolución, pendiente de comprobar si aceleró algo. */
+  private bajadaPrevia: { escala: number; media: number } | null = null;
   private tBase = 0;
   private dt = 0;
 
@@ -525,7 +531,7 @@ export class Animacion3D {
    * Mantiene el ritmo en GPU integradas bajando la resolución de render (no
    * la geometría ni la física) cuando el fotograma medio pasa de ~21 ms, y la
    * recupera con cautela cuando sobra tiempo. Va antes que el monitor de la
-   * vista, que solo actúa por debajo de 30 fps.
+   * vista, que solo actúa por debajo de 20 fps.
    */
   private gobernarResolucion(ahora: number) {
     const dt = ahora - this.marcaPrevia;
@@ -538,19 +544,38 @@ export class Animacion3D {
     this.ventanaMs.push(dt);
     if (this.ventanaMs.length < 24) return;
     const media = this.ventanaMs.reduce((a, b) => a + b, 0) / this.ventanaMs.length;
+    const orden = this.ventanaMs.sort((a, b) => a - b);
+    const regular = orden[Math.floor(orden.length * 0.9)] < orden[Math.floor(orden.length * 0.1)] * 1.15;
     this.ventanaMs.length = 0;
 
+    // Con el ahorro de energía de Chrome (activo por defecto en portátiles
+    // desenchufados) cada fotograma llega cada 33 ms por poco que cueste: si
+    // bajar la resolución no aceleró nada, el ritmo lo pone ese tope y no la
+    // GPU. Se recupera la resolución y el tope pasa a ser la referencia; sin
+    // esto la escena acababa a media resolución con la GPU de sobra.
+    const bajada = this.bajadaPrevia;
+    this.bajadaPrevia = null;
+    if (bajada && regular && media > bajada.media * 0.95) {
+      this.techoMs = Math.max(this.techoMs, media);
+      this.escalaAntesDeSubir = 0;
+      this.aplicarEscalaRes(bajada.escala);
+      return;
+    }
+
+    const lento = Math.max(21.5, this.techoMs * 1.25);
+    const holgado = Math.max(17.6, this.techoMs * 1.06);
     let escala = this.escalaRes;
-    if (media > 21.5) {
+    if (media > lento) {
       this.ventanasHolgadas = 0;
       if (this.escalaAntesDeSubir > 0) {
         // La subida de prueba no se sostuvo: se vuelve y no se reintenta pronto.
         escala = this.escalaAntesDeSubir;
         this.vetoSubidaHasta = ahora + 30_000;
       } else {
-        escala *= Math.max(0.7, Math.min(0.93, Math.sqrt(18.5 / media)));
+        escala = Math.max(0.5, escala * Math.max(0.7, Math.min(0.93, Math.sqrt(Math.max(18.5, this.techoMs) / media))));
+        if (escala < this.escalaRes - 0.01) this.bajadaPrevia = { escala: this.escalaRes, media };
       }
-    } else if (media < 17.6 && escala < 1 && ahora > this.vetoSubidaHasta) {
+    } else if (media < holgado && escala < 1 && ahora > this.vetoSubidaHasta) {
       this.ventanasHolgadas += 1;
       if (this.ventanasHolgadas >= 8) {
         this.ventanasHolgadas = 0;
@@ -583,6 +608,10 @@ export class Animacion3D {
 
   iniciar() {
     if (this.pausado) return;
+    // Un solo bucle. Ver.vue llama a `arrancar` y después a `reanudar`, y cada
+    // llamada abría otro: la escena se dibujaba dos veces por fotograma (doble
+    // de GPU) y el regulador de resolución veía dt = 0 y no actuaba nunca.
+    if (this.rafId !== null) cancelAnimationFrame(this.rafId);
     const loop = (now: number) => {
       if (this.pausado) return;
       // El reloj sigue donde se quedó: ni pausar ni mover un mando hacen

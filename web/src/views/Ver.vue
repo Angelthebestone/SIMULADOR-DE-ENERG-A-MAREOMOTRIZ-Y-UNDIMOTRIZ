@@ -194,6 +194,12 @@ function sondearHardware(): boolean {
   }
 }
 
+/** Ritmo por debajo del cual la escena 3D deja de ser usable (render por
+ *  software). Los 30 fps no cuentan: es el tope que impone el ahorro de
+ *  energía de Chrome en un portátil desenchufado, con la GPU de sobra, y con
+ *  ese umbral el 3D se apagaba solo al poco de cargar. */
+const FPS_INSUFICIENTE = 20;
+
 function onFrame3D(marcaMs: number) {
   marcasFps.push(marcaMs);
   if (marcasFps.length > 90) marcasFps.shift();
@@ -204,13 +210,14 @@ function onFrame3D(marcaMs: number) {
   const mediana = deltas[Math.floor(deltas.length / 2)] || 16;
   fpsMedio.value = Math.min(120, Math.round(1000 / Math.max(1, mediana)));
   const ahora = typeof performance !== "undefined" ? performance.now() : Date.now();
-  if (fpsMedio.value < 30) {
+  if (fpsMedio.value < FPS_INSUFICIENTE) {
     fpsBajoDesde ??= ahora;
-    if (!calidadDegradada && ahora - fpsBajoDesde > 700) {
+    if (!calidadDegradada && ahora - fpsBajoDesde > 1500) {
       calidadDegradada = true;
       motor3d?.degradarCalidad();
     }
-    if (ahora - fpsBajoDesde > 2000) cambiarMotor("motor-2d");
+    // Solo Auto vuelve al 2D: si el usuario pidió 3D, se queda en 3D.
+    if (motorPedido.value === "auto" && ahora - fpsBajoDesde > 3000) cambiarMotor("motor-2d");
   } else {
     fpsBajoDesde = null;
   }
@@ -494,7 +501,7 @@ watch(
 
 /* Escena 3D con respaldo 2D: el lienzo 3D vive encima sólo cuando el motor
    activo es el 3D; el 2D intacto sigue debajo y toma el relevo sin perder
-   la simulación si WebGL falla o el ritmo cae bajo 30 fps. */
+   la simulación si WebGL falla o, en Auto, el ritmo cae bajo 20 fps. */
 .lienzo-3d {
   position: absolute;
   inset: 0;
